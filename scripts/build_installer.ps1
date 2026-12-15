@@ -99,17 +99,25 @@ Write-Host "SHA-256: $hash" -ForegroundColor Green
 if ($SmokeTestInstaller) {
     Write-Host "Running silent installer smoke test (core_only profile)..." -ForegroundColor Cyan
     $testDir = Join-Path $env:TEMP ("StickmanInstallTest_" + [guid]::NewGuid().ToString("N").Substring(0, 6))
-    $p = Start-Process -FilePath $SetupExe.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$testDir`"", "/PROFILE=core_only" -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw "Silent installer exited with $($p.ExitCode)" }
-    $installedExe = Join-Path $testDir "StickmanStudio.exe"
-    if (-not (Test-Path $installedExe)) { throw "Installed exe missing at $installedExe" }
-    & $installedExe --version
-    if ($LASTEXITCODE -ne 0) { throw "Installed exe --version failed" }
-    $unins = Join-Path $testDir "unins000.exe"
-    $u = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
-    if ($u.ExitCode -ne 0) { throw "Silent uninstaller exited with $($u.ExitCode)" }
-    Start-Sleep -Seconds 2
-    if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force -ErrorAction SilentlyContinue }
-    Write-Host "Silent install/uninstall smoke test PASSED." -ForegroundColor Green
+    $testApp = Join-Path $env:TEMP ("StickmanAppSmoke_" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+    $origAppEnv = $env:STICKMAN_APPDATA_DIR
+    $env:STICKMAN_APPDATA_DIR = $testApp
+    try {
+        $p = Start-Process -FilePath $SetupExe.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$testDir`"", "/PROFILE=core_only" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Silent installer exited with $($p.ExitCode)" }
+        $installedExe = Join-Path $testDir "StickmanStudio.exe"
+        if (-not (Test-Path $installedExe)) { throw "Installed exe missing at $installedExe" }
+        $vp = Start-Process -FilePath $installedExe -ArgumentList "--version" -Wait -PassThru
+        if ($vp.ExitCode -ne 0) { throw "Installed exe --version failed ($($vp.ExitCode))" }
+        $unins = Join-Path $testDir "unins000.exe"
+        $u = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+        if ($u.ExitCode -ne 0) { throw "Silent uninstaller exited with $($u.ExitCode)" }
+        Start-Sleep -Seconds 2
+        Write-Host "Silent install/uninstall smoke test PASSED." -ForegroundColor Green
+    } finally {
+        if ($null -eq $origAppEnv) { Remove-Item Env:\STICKMAN_APPDATA_DIR -ErrorAction SilentlyContinue } else { $env:STICKMAN_APPDATA_DIR = $origAppEnv }
+        if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $testApp) { Remove-Item $testApp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 

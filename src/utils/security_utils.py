@@ -31,6 +31,7 @@ TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
     "huggingface.co",
+    "hf.co",
     "cdn-lfs.huggingface.co",
     "cdn-lfs-us-1.huggingface.co",
     "cas-bridge.xethub.hf.co",

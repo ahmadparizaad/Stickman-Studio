@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -127,11 +127,18 @@ class SetupRepairDialog(QDialog):
         self.setWindowTitle(titles.get(mode, APP_NAME))
         self.setMinimumSize(680, 560)
         self.setStyleSheet(_STYLE)
+        if mode == "setup_sync":
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._setup_ui()
         self._refresh_state()
 
         if self._auto_start and mode == "setup_sync":
-            self._start_sync()
+            QTimer.singleShot(120, self._start_sync)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
 
     def _setup_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -147,7 +154,7 @@ class SetupRepairDialog(QDialog):
         root.addWidget(header)
 
         # Hardware card
-        hw_grp = QGroupBox("Detected Hardware & Compatibility")
+        hw_grp = QGroupBox("Detected Hardware && Compatibility")
         hw_l = QVBoxLayout(hw_grp)
         self._hw_lbl = QLabel("Scanning hardware…")
         self._hw_lbl.setWordWrap(True)
@@ -155,7 +162,7 @@ class SetupRepairDialog(QDialog):
         root.addWidget(hw_grp)
 
         # Profile + Model Storage selector
-        cfg_grp = QGroupBox("Profile & Model Storage")
+        cfg_grp = QGroupBox("Profile && Model Storage")
         cg = QVBoxLayout(cfg_grp)
 
         p_row = QHBoxLayout()
@@ -197,7 +204,7 @@ class SetupRepairDialog(QDialog):
         root.addWidget(comp_grp)
 
         # Progress section
-        prog_grp = QGroupBox("Download & Verification Progress")
+        prog_grp = QGroupBox("Download && Verification Progress")
         pl = QVBoxLayout(prog_grp)
         self._plan_lbl = QLabel("Calculating required downloads…")
         pl.addWidget(self._plan_lbl)
@@ -277,14 +284,17 @@ class SetupRepairDialog(QDialog):
             self._overall_bar.setValue(100)
             self._item_bar.setValue(100)
             self._action_btn.setText("✓ Continue")
-            self._action_btn.clicked.disconnect()
+            try:
+                self._action_btn.clicked.disconnect()
+            except Exception:
+                pass
             self._action_btn.clicked.connect(self.accept)
         else:
             self._plan_lbl.setText(
                 f"Items to download: {len(tasks)}  |  Estimated download size: {_fmt_bytes(total_bytes)}  |  "
                 f"Reusing {len(notes)} verified component(s)"
             )
-            self._action_btn.setText("⬇ Repair / Download Missing" if self._mode != "setup_sync" else "⬇ Download & Configure")
+            self._action_btn.setText("⬇ Repair / Download Missing" if self._mode != "setup_sync" else "⬇ Download && Configure")
             try:
                 self._action_btn.clicked.disconnect()
             except Exception:
@@ -384,6 +394,9 @@ class SetupRepairDialog(QDialog):
                 QMessageBox.information(self, "Verification Complete", "All selected components are installed and SHA-256 verified.")
         else:
             self._retry_btn.setVisible(True)
+            self._item_bar.setValue(0)
+            if self._mode == "setup_sync":
+                self._skip_btn.setText("Skip / Finish Later")
             msg = "\n".join(errs[:5])
             self._item_lbl.setText("⚠ Some downloads were interrupted or failed verification.")
             if not self._cancel_event.is_set():

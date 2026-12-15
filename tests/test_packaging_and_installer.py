@@ -66,6 +66,7 @@ class TestPackagingAndInstaller(unittest.TestCase):
 
         self.assertTrue(is_trusted_download_url("https://github.com/atharv01h/Stickman-Studio/releases/latest"))
         self.assertTrue(is_trusted_download_url("https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"))
+        self.assertTrue(is_trusted_download_url("https://us.aws.cdn.hf.co/xet-bridge-us/model_quantized.onnx"))
         self.assertFalse(is_trusted_download_url("http://github.com/foo"))
         self.assertFalse(is_trusted_download_url("https://evil.example.com/payload.exe"))
 

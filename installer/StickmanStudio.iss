@@ -341,8 +341,19 @@ begin
     Prof := GetSelectedProfileId();
     SyncArgs := '--setup-sync --profile "' + Prof + '" --models-dir "' + ModelsDir + '" --install-dir "' + InstallDir + '"';
     if WizardSilent() or (Prof = 'core_only') then
+    begin
       SyncArgs := SyncArgs + ' --silent';
-    Exec(ExpandConstant('{app}\{#MyAppExeName}'), SyncArgs, InstallDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode);
+      Exec(ExpandConstant('{app}\{#MyAppExeName}'), SyncArgs, InstallDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end
+    else
+    begin
+      WizardForm.Visible := False;
+      try
+        Exec(ExpandConstant('{app}\{#MyAppExeName}'), SyncArgs, InstallDir, SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode);
+      finally
+        WizardForm.Visible := True;
+      end;
+    end;
   end;
 end;
 
