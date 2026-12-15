@@ -12,4 +12,4 @@
 - [x] `SHA256SUMS.txt` generated and verified (`31cc7ba2ec2b966724e7d83f577c0b2a1fe1d391b1ecddbbfb311672d4d1046a`)
 - [x] Documentation updated (`README.md`, `CHANGELOG.md`, `INSTALLATION.md`, `TROUBLESHOOTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`)
 - [x] Clean git status verified (no cached models, `.venv`, `dist/`, `release/`, or secrets tracked)
-- [ ] GitHub Release tag & publication (`v2.7.0`)
+- [x] GitHub Release tag & publication (`v2.7.0` — `https://github.com/atharv01h/Stickman-Studio/releases/tag/v2.7.0`)

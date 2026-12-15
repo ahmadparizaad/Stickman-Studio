@@ -60,19 +60,19 @@ $sumFile = Join-Path $ReleaseDir "SHA256SUMS.txt"
 "$hash  $($SetupExe.Name)" | Out-File -FilePath $sumFile -Encoding ascii -NoNewline
 "`n" | Out-File -FilePath $sumFile -Encoding ascii -Append -NoNewline
 
-# Generate release notes file
+# Generate release notes file (UTF-8 without BOM; single-quoted template avoids PowerShell backtick/bell escapes)
 $SetupMB = [math]::Round($SetupExe.Length / 1MB, 2)
-$ReleaseNotes = @"
+$TemplateNotes = @'
 # Stickman Studio v2.7.0 (Windows x64)
 
-A complete, 100% offline local AI video production suite for Windows 10/11 (64-bit) — no Python setup, terminal commands, or paid cloud APIs required.
+A complete, 100% offline local AI video production suite for Windows 10/11 (64-bit) - no Python setup, terminal commands, or paid cloud APIs required.
 
 ## Downloads
-- **Windows Setup Installer (`$($SetupExe.Name)`, $SetupMB MB):** Lightweight online-capable installer with hardware detection, arbitrary drive selection, resumable SHA-256 verified downloads, and clean uninstallation.
+- **Windows Setup Installer (`__SETUP_NAME__`, __SETUP_MB__ MB):** Lightweight online-capable installer with hardware detection, arbitrary drive selection, resumable SHA-256 verified downloads, and clean uninstallation.
 - **Checksum (`SHA256SUMS.txt`):**
-  ``````text
-  $hash  $($SetupExe.Name)
-  ``````
+  ```text
+  __HASH__  __SETUP_NAME__
+  ```
 
 ## System Requirements
 - **OS:** Windows 10 or Windows 11 (64-bit x64)
@@ -88,9 +88,10 @@ A complete, 100% offline local AI video production suite for Windows 10/11 (64-b
 
 ## Security & SmartScreen Notice
 This open-source release is not signed with a paid EV Authenticode certificate. If Windows Defender SmartScreen shows a prompt, verify the SHA-256 checksum above and select **More info -> Run anyway**.
-"@
+'@
+$ReleaseNotes = $TemplateNotes.Replace("__SETUP_NAME__", $SetupExe.Name).Replace("__SETUP_MB__", "$SetupMB").Replace("__HASH__", $hash)
 $NotesFile = Join-Path $ReleaseDir "RELEASE_NOTES.md"
-$ReleaseNotes | Out-File -FilePath $NotesFile -Encoding utf8
+[System.IO.File]::WriteAllText($NotesFile, $ReleaseNotes, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "Installer built: $($SetupExe.FullName) ($SetupMB MB)" -ForegroundColor Green
 Write-Host "SHA-256: $hash" -ForegroundColor Green
