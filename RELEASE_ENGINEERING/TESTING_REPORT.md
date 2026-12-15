@@ -27,6 +27,7 @@
 | 14 | Semantic version updater comparison & HTTPS allowlist | `test_packaging_and_installer.py` | **PASS** | Verified `2.7.1 > 2.7.0 > 2.7.0-rc.1`; blocked HTTP & untrusted hosts |
 | 15 | Maintenance UI dialogs (`SetupRepairDialog`, `DiagnosticsDialog`, `UpdateDialog`) | `test_packaging_and_installer.py` (`offscreen`) | **PASS** | Instantiated & populated without exceptions |
 | 16 | Startup latency comparison (`python` vs frozen `StickmanStudio.exe`) | `Measure-Command` with `--smoke-check` | **MEASURED** | Source `python`: `5,136 ms` vs Frozen `StickmanStudio.exe`: `4,055 ms` |
+| 17 | Clean `windows-latest` GitHub Actions release build, tests, frozen `--smoke-check` & silent install/uninstall | Workflow `release.yml` (`49601772146`, Python 3.12 + Inno Setup 6) | **PASS** | `completed / success`; uploaded `110,505,980` B setup & verified `SHA256SUMS.txt` |
 
 ---
 
@@ -37,3 +38,4 @@ The following scenarios were verified via automated mocks/unit tests or stripped
 - **CPU-only / non-NVIDIA GPU host execution:** Host has an NVIDIA GTX 1650; CPU fallback paths (`libx264`, `CPUExecutionProvider`) are exercised in `unittest` (`test_cis_mode2_and_pipeline`), while non-NVIDIA GPU detection (`Win32_VideoController` fallback) was not run on an Intel/AMD-iGPU-only machine.
 - **Interactive GUI wizard clicks & interactive uninstaller prompts:** Installer was tested end-to-end via `/VERYSILENT`, while manual mouse clicks through custom Inno pages and interactive `Keep settings / Keep models` dialog prompts were verified by Inno compiler syntax + Pascal `[Code]` inspection rather than interactive mouse automation.
 - **Live GitHub self-update download end-to-end:** Updater API parsing, semver comparison, and HTTPS/SHA-256 verification passed in unit tests with mocks; live end-to-end self-update from an older installed version to a newer GitHub Release requires two published releases.
+

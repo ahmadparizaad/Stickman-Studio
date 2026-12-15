@@ -1,8 +1,9 @@
 # Final Release Report — Stickman Studio v2.7.0
 
 **Release Version:** `2.7.0`  
-**Windows Setup Executable:** `release/StickmanStudio-Setup-v2.7.0-x64.exe` (`114.44 MB`)  
-**SHA-256 Checksum (`release/SHA256SUMS.txt`):** `31cc7ba2ec2b966724e7d83f577c0b2a1fe1d391b1ecddbbfb311672d4d1046a`  
+**Local Windows Setup Executable (Python 3.14 host):** `release/StickmanStudio-Setup-v2.7.0-x64.exe` (`114.44 MB`, SHA-256 `31cc7ba2ec2b966724e7d83f577c0b2a1fe1d391b1ecddbbfb311672d4d1046a`)  
+**Published GitHub Release Asset (Clean `windows-latest` CI Python 3.12 build, Run `49601772146`):** `StickmanStudio-Setup-v2.7.0-x64.exe` (`105.39 MB` / `110,505,980` bytes, SHA-256 `28562691e098a58c5360165f4675fe09af3cfb6a9778484e88153f7678eec621`)  
+**GitHub Release URL:** `https://github.com/atharv01h/Stickman-Studio/releases/tag/v2.7.0`  
 **Repository:** `https://github.com/atharv01h/Stickman-Studio`
 
 ---
@@ -29,3 +30,4 @@
 - **Arbitrary Drive & Writable Storage:** Users can install to `C:`, `D:`, `E:`, or paths with spaces/Unicode (`%LOCALAPPDATA%\Programs` per-user default without UAC elevation, or All Users when chosen) and pick a separate drive for AI models, while outputs default safely to `%USERPROFILE%\Videos\Stickman Studio` when frozen.
 - **Lightweight Online-Capable Installer:** Core setup (`114.44 MB`) downloads FFmpeg 9.1, Kokoro-82M (`int8`/`fp16`), Neural Semantic Brain (`all-MiniLM-L6-v2` quantized), optional Piper voice, and missing VC++ Redistributable on demand with pause/resume, HTTP `Range` `.part` recovery, SHA-256 verification, Authenticode verification for Microsoft VC++, and reuse of existing compatible files.
 - **Faster Cold Boot:** Frozen `StickmanStudio.exe --smoke-check` booted in `4,055 ms` vs `5,136 ms` for `python main.py --smoke-check` on the test host.
+
