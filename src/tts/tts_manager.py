@@ -101,8 +101,8 @@ KOKORO_VOICE_CATALOG: list[dict] = [
 
 # Kokoro-ONNX lightweight int8 model files (~88 MB ONNX + ~27 MB voices binary = ~115 MB total)
 KOKORO_MODEL_URLS = {
-    "model": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
-    "voices": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+    "model": "https://huggingface.co/OllmOne/Kokoro-82M-v1.0-ONNX/resolve/main/kokoro-v1.0.int8.onnx",
+    "voices": "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/voices-v1.0.bin",
 }
 
 

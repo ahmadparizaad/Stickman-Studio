@@ -2,7 +2,7 @@
 
 **Test Date:** 2026-12-15  
 **Host Environment:** Windows 11 x64 (`10.0.26300`), AMD Ryzen 5 4600H (12 threads), 8 GB RAM (`7,549 MB`), NVIDIA GeForce GTX 1650 (`4,096 MB VRAM`)  
-**Installer Artifact Tested:** `release\StickmanStudio-Setup-v2.7.0-x64.exe` (`114.44 MB`, SHA-256 `31cc7ba2ec2b966724e7d83f577c0b2a1fe1d391b1ecddbbfb311672d4d1046a`)  
+**Installer Artifact Tested:** `release\StickmanStudio-Setup-v2.7.0-x64.exe` (`114.45 MB`, SHA-256 `2714a8ef1774f1fdfe038cac0417d8142ba48735ef7ec21929d0aa3e43750f76`)  
 **Application Artifact Tested:** `dist\StickmanStudio\StickmanStudio.exe` (`313.1 MB` uncompressed `--onedir`)
 
 ---
@@ -12,7 +12,7 @@
 | # | Test Scenario | Execution Method | Result | Evidence |
 |---|---|---|---|---|
 | 1 | Static syntax & bytecode compile | `python -m compileall -q src main.py tests` | **PASS** | Exit `0`, zero syntax errors |
-| 2 | Automated unit & integration suite (26 tests) | `QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v` | **PASS** | `Ran 26 tests in ~24s — OK` (`ACTUAL_EXIT=0`) |
+| 2 | Automated unit & integration suite (27 tests) | `QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v` | **PASS** | `Ran 27 tests in 16.327s — OK` (`build_app.ps1` + standalone) |
 | 3 | Frozen `--version` without Python/FFmpeg on `PATH` from `System32` CWD & Unicode/spaced path | `scripts\test_frozen_clean_env.ps1` (`TEST 1`) | **PASS** | `Stickman Studio 2.7.0` |
 | 4 | Frozen `--diagnostic-json` with isolated Unicode AppData (`STICKMAN_APPDATA_DIR`) | `scripts\test_frozen_clean_env.ps1` (`TEST 2`) | **PASS** | `frozen=True`, `fonts=installed`, hardware & components JSON emitted |
 | 5 | Frozen GUI `--smoke-check` with stripped `PATH` | `scripts\test_frozen_clean_env.ps1` (`TEST 3`) | **PASS** | Exit `0`; created `settings.json` & `stickman_studio.log` in isolated AppData |
@@ -27,7 +27,8 @@
 | 14 | Semantic version updater comparison & HTTPS allowlist | `test_packaging_and_installer.py` | **PASS** | Verified `2.7.1 > 2.7.0 > 2.7.0-rc.1`; blocked HTTP & untrusted hosts |
 | 15 | Maintenance UI dialogs (`SetupRepairDialog`, `DiagnosticsDialog`, `UpdateDialog`) | `test_packaging_and_installer.py` (`offscreen`) | **PASS** | Instantiated & populated without exceptions |
 | 16 | Startup latency comparison (`python` vs frozen `StickmanStudio.exe`) | `Measure-Command` with `--smoke-check` | **MEASURED** | Source `python`: `5,136 ms` vs Frozen `StickmanStudio.exe`: `4,055 ms` |
-| 17 | Clean `windows-latest` GitHub Actions release build, tests, frozen `--smoke-check` & silent install/uninstall | Workflow `release.yml` (`49601772146`, Python 3.12 + Inno Setup 6) | **PASS** | `completed / success`; uploaded `110,505,980` B setup & verified `SHA256SUMS.txt` |
+| 17 | Clean `windows-latest` GitHub Actions release build, tests, frozen `--smoke-check` & silent install/uninstall | Workflow `release.yml` (Python 3.12 + Inno Setup 6) | **PASS** | Initial `49601772146` passed (`110,505,980` B); re-triggered on updated `v2.7.0` tag |
+| 18 | Live 6-stream parallel HTTP Range download, mirror fallback & SHA-256 verification | `execute_install_plan` live download tests (HF + `www.gyan.dev`) | **PASS** | `137.58 MB` Recommended models in `36.30s` (`3.79 MB/s` avg); `228.92 MB` FFmpeg + Kokoro in `75.12s` (`3.05 MB/s` avg) + Zip extraction verified |
 
 ---
 

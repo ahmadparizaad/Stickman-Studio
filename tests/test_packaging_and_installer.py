@@ -10,6 +10,7 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,11 +30,17 @@ def _app() -> QApplication:
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, body: bytes, url: str = "https://github.com/test/file.bin") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        body: bytes,
+        url: str = "https://github.com/test/file.bin",
+        headers: Optional[dict[str, str]] = None,
+    ) -> None:
         self.status_code = status_code
         self._body = body
         self.url = url
-        self.headers = {"Content-Length": str(len(body))}
+        self.headers = {"Content-Length": str(len(body)), **(headers or {})}
 
     def __enter__(self):
         return self
@@ -44,7 +51,7 @@ class _FakeResponse:
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             import requests
-            raise requests.HTTPError(f"HTTP {self.status_code}")
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
 
     def iter_content(self, chunk_size: int = 1024):
         for i in range(0, len(self._body), chunk_size):
@@ -67,6 +74,7 @@ class TestPackagingAndInstaller(unittest.TestCase):
         self.assertTrue(is_trusted_download_url("https://github.com/atharv01h/Stickman-Studio/releases/latest"))
         self.assertTrue(is_trusted_download_url("https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"))
         self.assertTrue(is_trusted_download_url("https://us.aws.cdn.hf.co/xet-bridge-us/model_quantized.onnx"))
+        self.assertTrue(is_trusted_download_url("https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip"))
         self.assertFalse(is_trusted_download_url("http://github.com/foo"))
         self.assertFalse(is_trusted_download_url("https://evil.example.com/payload.exe"))
 
@@ -175,6 +183,66 @@ class TestPackagingAndInstaller(unittest.TestCase):
         sd = SetupRepairDialog(mode="repair")
         self.assertGreater(len(sd._status_box.toPlainText()), 10)
         sd.close()
+
+    def test_parallel_range_download_and_mirror_fallback(self) -> None:
+        import json
+
+        payload = b"".join(f"SEG-{i:04d}-DATA-".encode("ascii") * 12 for i in range(40))
+        expected_sha = hashlib.sha256(payload).hexdigest().upper()
+        ranges_seen: list[str] = []
+        rlock = threading.Lock()
+
+        def _serve(url, headers=None, stream=True, timeout=45, allow_redirects=True):
+            if "dead-mirror" in url:
+                return _FakeResponse(404, b"", url=url)
+            rng = (headers or {}).get("Range", "")
+            with rlock:
+                ranges_seen.append(rng)
+            if rng == "bytes=0-0":
+                return _FakeResponse(
+                    206,
+                    payload[:1],
+                    url="https://us.aws.cdn.hf.co/resolved/parallel.bin",
+                    headers={"Content-Range": f"bytes 0-0/{len(payload)}", "Content-Length": "1"},
+                )
+            assert rng.startswith("bytes="), f"Unexpected Range header: {rng}"
+            s_str, e_str = rng[6:].split("-", 1)
+            s_idx = int(s_str)
+            e_idx = int(e_str) if e_str else len(payload) - 1
+            chunk = payload[s_idx : e_idx + 1]
+            return _FakeResponse(
+                206,
+                chunk,
+                url="https://us.aws.cdn.hf.co/resolved/parallel.bin",
+                headers={"Content-Range": f"bytes {s_idx}-{e_idx}/{len(payload)}", "Content-Length": str(len(chunk))},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "AppData"
+            dest = Path(tmp) / "out" / "parallel_model.onnx"
+            with mock.patch.dict(os.environ, {"STICKMAN_APPDATA_DIR": str(app_dir)}):
+                with mock.patch.object(prereq_manager, "PARALLEL_MIN_BYTES", 1024):
+                    with mock.patch.object(prereq_manager, "PARALLEL_PIECE_BYTES", 1500):
+                        with mock.patch("utils.prereq_manager.requests.get", side_effect=_serve):
+                            with mock.patch("utils.prereq_manager.requests.Session.get", side_effect=lambda u, **kw: _serve(u, **kw)):
+                                ok, msg = prereq_manager.download_file_resumable(
+                                    url="https://github.com/dead-mirror/file.bin",
+                                    fallback_urls=["https://huggingface.co/OllmOne/Kokoro-82M-v1.0-ONNX/resolve/main/kokoro-v1.0.int8.onnx"],
+                                    dest_path=dest,
+                                    expected_bytes=len(payload),
+                                    expected_sha256=expected_sha,
+                                    parallel_workers=4,
+                                )
+            self.assertTrue(ok, msg)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertFalse((app_dir / "installer_cache" / "parallel_model.onnx.chunks.json").exists())
+            self.assertGreaterEqual(len(ranges_seen), 4)
+            # Check manifest mirrors point to trusted fast mirrors
+            deps_m, models_m = prereq_manager.load_manifests()
+            self.assertIn("gyan.dev", deps_m["dependencies"]["ffmpeg_win64"]["url"])
+            kokoro_files = models_m["models"]["kokoro_int8"]["files"]
+            self.assertIn("huggingface.co", kokoro_files[0]["url"])
+            self.assertGreaterEqual(len(kokoro_files[0].get("fallback_urls", [])), 2)
 
 
 if __name__ == "__main__":

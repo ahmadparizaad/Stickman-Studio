@@ -30,7 +30,7 @@
 | Component | Purpose | Required? | Source & Verification |
 |---|---|---|---|
 | **Microsoft Visual C++ 2015–2022 Redistributable (x64)** | Runtime DLLs (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) for Qt 6, ONNX Runtime, `espeak-ng.dll`, Python C extensions | Required on clean Windows | `https://aka.ms/vs/17/release/vc_redist.x64.exe` — detected via Registry (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`); Authenticode signature verified (`Microsoft Corporation`). |
-| **FFmpeg & FFprobe 9.1 Essentials (Win64)** | Video encoding (`libx264` CPU / `h264_nvenc` NVIDIA GPU), audio mixing, TTS pitch shift, preview extraction, duration probing | **Required** | `https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip` (~113.9 MB, SHA-256 `B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD`). |
+| **FFmpeg & FFprobe 9.1 Essentials (Win64)** | Video encoding (`libx264` CPU / `h264_nvenc` NVIDIA GPU), audio mixing, TTS pitch shift, preview extraction, duration probing | **Required** | Primary `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip` + fallback `https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip` (~113.9 MB, SHA-256 `B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD`). |
 | **Windows SAPI (`System.Speech`)** | Built-in Windows offline speech fallback (`powershell.exe -EncodedCommand`) | Built into Windows 10/11 | Zero download; always available offline. |
 | **Ollama Daemon (`127.0.0.1:11434`)** | Optional open-ended script expansion | Optional (NOT required) | Studio runs 100% offline via `InbuiltAIDirector` + `SemanticSceneBrain`. |
 
@@ -40,7 +40,7 @@
 
 | Model ID | Purpose | Files & Sizes | License | Official Source & SHA-256 |
 |---|---|---|---|---|
-| **Kokoro-82M (INT8)** *(Recommended)* | 54 neural voices (EN/HI/ES/FR/IT/PT/JA/ZH) | `kokoro-v1.0.int8.onnx` (~88 MiB) + `voices-v1.0.bin` (~27 MiB) | Apache-2.0 (`kokoro-onnx` MIT) | `github.com/thewh1teagle/kokoro-onnx` (`model-files-v1.0`); SHA-256 `6E7421...06CB` & `BCA610...BF7D` |
+| **Kokoro-82M (INT8)** *(Recommended)* | 54 neural voices (EN/HI/ES/FR/IT/PT/JA/ZH) | `kokoro-v1.0.int8.onnx` (~88 MiB) + `voices-v1.0.bin` (~27 MiB) | Apache-2.0 (`kokoro-onnx` MIT) | Primary Hugging Face mirrors (`OllmOne/Kokoro-82M-v1.0-ONNX`, `fastrtc/kokoro-onnx`) + fallbacks (`xybrid-ai`, `speaches-ai`, `Arxell`, `rumbleFTW`, `github.com/thewh1teagle/kokoro-onnx`); SHA-256 `6E7421...06CB` & `BCA610...BF7D` |
 | **Kokoro-82M (FP16)** *(Advanced)* | Higher-precision Kokoro acoustic weights | `kokoro-v1.0.fp16.onnx` (~169 MiB) + `voices-v1.0.bin` (~27 MiB) | Apache-2.0 | `github.com/thewh1teagle/kokoro-onnx` (`model-files-v1.0`); SHA-256 `F3A290...AC96` & `BCA610...BF7D` |
 | **Neural Semantic Brain (`all-MiniLM-L6-v2` INT8)** *(Recommended)* | <15ms in-process metaphor, emotion & pose matching | `model_quantized.onnx` (22,972,370 B) + `tokenizer.json` (711,661 B) | Apache-2.0 | `huggingface.co/Xenova/all-MiniLM-L6-v2`; SHA-256 `AFDB6F...BDB1` & `DA0E79...62A0` |
 | **Piper Voice (`en_US-lessac-medium`)** *(Advanced optional)* | Lightweight local Piper neural English voice | `en_US-lessac-medium.onnx` (63,201,294 B) + `.onnx.json` (4,885 B) | MIT (`rhasspy/piper-voices`) | `huggingface.co/rhasspy/piper-voices`; SHA-256 `5EFE09...019F` & `EFE19C...90A0` |

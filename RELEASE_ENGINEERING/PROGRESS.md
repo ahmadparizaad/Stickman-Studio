@@ -14,7 +14,8 @@
 - [x] Generated `assets/icons/stickman_studio.ico`, `packaging/wizard_large.bmp`, `packaging/wizard_small.bmp`, `packaging/version_info.txt`, `packaging/StickmanStudio.spec`, `requirements-lock.txt`.
 - [x] Authored `installer/StickmanStudio.iss`, `scripts/build_app.ps1`, `scripts/build_installer.ps1`, `scripts/release.ps1`, `scripts/test_frozen_clean_env.ps1`, `.github/workflows/release.yml`.
 - [x] Authored `INSTALLATION.md`, `TROUBLESHOOTING.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, `CHANGELOG.md`, updated `README.md` and `.gitignore`.
-- [x] Ran full `compileall`, `26/26` `unittest` suite, frozen `--onedir` build (`313.1 MB`), Inno Setup compile (`114.44 MB`), clean-environment stripped-`PATH` / Unicode / spaced-path tests, Mode 1 + Mode 2 frozen E2E batch render, silent install/upgrade/uninstall smoke tests.
+- [x] Upgraded `prereq_manager.py`, `security_utils.py`, `tts_manager.py`, `manifests/*.json` with fast Hugging Face & `www.gyan.dev` mirrors + 6-stream parallel HTTP `Range` downloader (`3.05–3.79 MB/s` live verified).
+- [x] Ran full `compileall`, `27/27` `unittest` suite, frozen `--onedir` build (`313.1 MB`), Inno Setup compile (`114.45 MB`), clean-environment stripped-`PATH` / Unicode / spaced-path tests, Mode 1 + Mode 2 frozen E2E batch render, silent install/upgrade/uninstall smoke tests.
 - [x] Completed `TESTING_REPORT.md`, `BUILD_INSTRUCTIONS.md`, `KNOWN_LIMITATIONS.md`, `RELEASE_CHECKLIST.md`, `FINAL_RELEASE_REPORT.md`.
 - [x] Committed release engineering changes to `main`, pushed tag `v2.7.0`, and published GitHub Release (`https://github.com/atharv01h/Stickman-Studio/releases/tag/v2.7.0`) with `StickmanStudio-Setup-v2.7.0-x64.exe`, `SHA256SUMS.txt`, `INSTALLATION.md`, and `TROUBLESHOOTING.md`.
 

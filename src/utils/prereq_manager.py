@@ -1,12 +1,14 @@
 """Prerequisite detection, hardware profiling, resumable HTTPS downloads, and repair."""
 from __future__ import annotations
 
+import concurrent.futures
 import ctypes
 import hashlib
 import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -43,6 +45,10 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
+PARALLEL_MIN_BYTES = 8 * 1024 * 1024  # Enable multi-stream Range download for files >= 8 MB
+PARALLEL_PIECE_BYTES = 2 * 1024 * 1024
+PARALLEL_WORKERS = 6
+
 
 @dataclass
 class DownloadTask:
@@ -58,6 +64,7 @@ class DownloadTask:
     task_type: str = "model_file"  # model_file | zip_binaries | installer
     extract_dir: Optional[Path] = None
     extract_binaries: list[str] = field(default_factory=list)
+    fallback_urls: list[str] = field(default_factory=list)
 
 
 def load_manifests() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -356,6 +363,7 @@ def build_install_plan(
             verify_method="authenticode",
             expected_signer=vc_meta.get("expected_signer", "Microsoft Corporation"),
             task_type="installer",
+            fallback_urls=list(vc_meta.get("fallback_urls", [])),
         ))
     else:
         notes.append(f"Reusing Microsoft Visual C++ Runtime ({status_map['vc_redist_x64']['detail']})")
@@ -418,6 +426,7 @@ def build_install_plan(
                 sha256=sha,
                 verify_method="sha256",
                 task_type="model_file",
+                fallback_urls=list(fmeta.get("fallback_urls", [])),
             ))
 
     total_bytes = sum(t.size_bytes for t in tasks)
@@ -437,6 +446,7 @@ def _make_ffmpeg_task(ff_meta: dict[str, Any], cache_dir: Path, dest_ff_dir: Pat
         task_type="zip_binaries",
         extract_dir=dest_ff_dir,
         extract_binaries=list(ff_meta.get("extract_binaries", ["ffmpeg.exe", "ffprobe.exe"])),
+        fallback_urls=list(ff_meta.get("fallback_urls", [])),
     )
 
 
@@ -525,6 +535,230 @@ def extract_ffmpeg_zip(zip_path: Path, dest_ffmpeg_dir: Path, binaries: list[str
     return True, "ok"
 
 
+def _verify_part_integrity(
+    part_file: Path,
+    verify_method: str,
+    expected_sha256: str,
+    expected_signer: str,
+) -> tuple[bool, str]:
+    if verify_method == "authenticode":
+        return verify_authenticode_signature(part_file, expected_signer or "Microsoft Corporation")
+    return verify_downloaded_file(part_file, expected_sha256=expected_sha256 or None, min_bytes=100)
+
+
+def _probe_range_support(
+    url: str,
+    headers: dict[str, str],
+    timeout: int,
+) -> tuple[bool, int, str, str]:
+    """Probe Range support and resolved final CDN URL using a 1-byte GET request."""
+    probe_headers = dict(headers)
+    probe_headers["Range"] = "bytes=0-0"
+    with requests.get(url, headers=probe_headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
+        final_url = resp.url or url
+        if not is_trusted_download_url(final_url):
+            return False, 0, final_url, f"Redirected to untrusted host: {final_url}"
+        resp.raise_for_status()
+        if resp.status_code == 206:
+            cr = resp.headers.get("Content-Range", "")
+            m = re.search(r"/(\d+)\s*$", cr)
+            total = int(m.group(1)) if m else 0
+            return (total > 0), total, final_url, ""
+        total = int(resp.headers.get("Content-Length", 0) or 0)
+        return False, total, final_url, ""
+
+
+def _wait_if_paused(
+    pause_event: Optional[threading.Event],
+    cancel_event: Optional[threading.Event],
+) -> bool:
+    """Block while paused; returns True if cancelled."""
+    while pause_event and pause_event.is_set():
+        if cancel_event and cancel_event.is_set():
+            return True
+        time.sleep(0.15)
+    return bool(cancel_event and cancel_event.is_set())
+
+
+def _download_parallel_ranges(
+    resolved_url: str,
+    part_file: Path,
+    meta_file: Path,
+    total_size: int,
+    expected_sha256: str,
+    headers_base: dict[str, str],
+    timeout: int,
+    workers: int,
+    piece_size: Optional[int] = None,
+    progress_cb: Optional[Callable[[int, int, float, float], None]] = None,
+    pause_event: Optional[threading.Event] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Download disjoint byte ranges in parallel with atomic `.chunks.json` resume state."""
+    piece_size = piece_size or PARALLEL_PIECE_BYTES
+    num_pieces = (total_size + piece_size - 1) // piece_size
+    done_set: set[int] = set()
+
+    if meta_file.is_file() and part_file.is_file() and part_file.stat().st_size == total_size:
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if (
+                int(meta.get("size_bytes", -1)) == total_size
+                and int(meta.get("piece_size", -1)) == piece_size
+                and str(meta.get("sha256", "")).upper() == (expected_sha256 or "").upper()
+            ):
+                done_set = {int(i) for i in meta.get("completed", []) if 0 <= int(i) < num_pieces}
+        except Exception:
+            done_set = set()
+
+    if not done_set:
+        part_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(part_file, "wb") as fh:
+            if total_size > 0:
+                fh.seek(total_size - 1)
+                fh.write(b"\x00")
+        atomic_write_json(meta_file, {
+            "size_bytes": total_size,
+            "piece_size": piece_size,
+            "sha256": (expected_sha256 or "").upper(),
+            "completed": [],
+        })
+
+    def _piece_bounds(idx: int) -> tuple[int, int]:
+        start = idx * piece_size
+        end = min(total_size - 1, start + piece_size - 1)
+        return start, end
+
+    pending = [i for i in range(num_pieces) if i not in done_set]
+    if not pending:
+        if progress_cb:
+            progress_cb(total_size, total_size, 0.0, 0.0)
+        return True, "Completed"
+
+    already_bytes = sum((_piece_bounds(i)[1] - _piece_bounds(i)[0] + 1) for i in done_set)
+    state = {
+        "next_pos": 0,
+        "bytes_done": already_bytes,
+        "bytes_run": 0,
+        "t_start": time.monotonic(),
+        "last_emit": 0.0,
+        "fatal_err": "",
+    }
+    lock = threading.Lock()
+    if progress_cb and already_bytes > 0:
+        progress_cb(already_bytes, total_size, 0.0, 0.0)
+
+    def _worker() -> None:
+        with requests.Session() as sess:
+            while True:
+                if _wait_if_paused(pause_event, cancel_event):
+                    return
+                with lock:
+                    if state["fatal_err"] or state["next_pos"] >= len(pending):
+                        return
+                    piece_idx = pending[state["next_pos"]]
+                    state["next_pos"] += 1
+
+                p_start, p_end = _piece_bounds(piece_idx)
+                expected_len = p_end - p_start + 1
+                offset = 0
+                piece_ok = False
+                last_piece_err = "Piece transfer incomplete"
+
+                for piece_try in range(2):
+                    if _wait_if_paused(pause_event, cancel_event):
+                        return
+                    req_headers = dict(headers_base)
+                    req_headers["Range"] = f"bytes={p_start + offset}-{p_end}"
+                    try:
+                        with sess.get(resolved_url, headers=req_headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
+                            if not is_trusted_download_url(resp.url or resolved_url):
+                                last_piece_err = f"Redirected to untrusted host: {resp.url}"
+                                break
+                            if resp.status_code != 206:
+                                last_piece_err = f"Expected HTTP 206 Range response, got {resp.status_code}"
+                                if resp.status_code in (401, 403, 404):
+                                    break
+                                continue
+                            with open(part_file, "r+b") as pf:
+                                pf.seek(p_start + offset)
+                                for chunk in resp.iter_content(chunk_size=128 * 1024):
+                                    if _wait_if_paused(pause_event, cancel_event):
+                                        return
+                                    if not chunk:
+                                        continue
+                                    remaining = expected_len - offset
+                                    if remaining <= 0:
+                                        break
+                                    if len(chunk) > remaining:
+                                        chunk = chunk[:remaining]
+                                    pf.write(chunk)
+                                    n = len(chunk)
+                                    offset += n
+
+                                    emit_args: Optional[tuple[int, int, float, float]] = None
+                                    with lock:
+                                        state["bytes_done"] += n
+                                        state["bytes_run"] += n
+                                        now = time.monotonic()
+                                        if progress_cb and (now - state["last_emit"] >= 0.15 or state["bytes_done"] >= total_size):
+                                            elapsed = max(0.05, now - state["t_start"])
+                                            spd = state["bytes_run"] / elapsed
+                                            rem_total = max(0, total_size - state["bytes_done"])
+                                            eta = (rem_total / spd) if spd > 1.0 else 0.0
+                                            emit_args = (state["bytes_done"], total_size, spd, eta)
+                                            state["last_emit"] = now
+                                    if emit_args:
+                                        progress_cb(*emit_args)
+
+                        if offset == expected_len:
+                            piece_ok = True
+                            break
+                        last_piece_err = f"Truncated piece {piece_idx}: {offset}/{expected_len}"
+                    except requests.exceptions.RequestException as exc:
+                        last_piece_err = f"Network error on piece {piece_idx}: {exc}"
+                        if piece_try == 0:
+                            time.sleep(0.5)
+
+                if not piece_ok:
+                    if cancel_event and cancel_event.is_set():
+                        return
+                    with lock:
+                        if not state["fatal_err"]:
+                            state["fatal_err"] = last_piece_err
+                    return
+
+                with lock:
+                    done_set.add(piece_idx)
+                    try:
+                        atomic_write_json(meta_file, {
+                            "size_bytes": total_size,
+                            "piece_size": piece_size,
+                            "sha256": (expected_sha256 or "").upper(),
+                            "completed": sorted(done_set),
+                        })
+                    except Exception:
+                        pass
+
+    worker_count = max(1, min(workers, len(pending)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(_worker) for _ in range(worker_count)]
+        for fut in futures:
+            fut.result()
+
+    if cancel_event and cancel_event.is_set():
+        return False, "Cancelled by user"
+    if state["fatal_err"]:
+        return False, state["fatal_err"]
+    if len(done_set) < num_pieces:
+        return False, f"Incomplete parallel download ({len(done_set)}/{num_pieces} chunks)"
+    if progress_cb:
+        now = time.monotonic()
+        elapsed = max(0.05, now - state["t_start"])
+        progress_cb(total_size, total_size, state["bytes_run"] / elapsed, 0.0)
+    return True, "Downloaded"
+
+
 def download_file_resumable(
     url: str,
     dest_path: Path,
@@ -537,18 +771,25 @@ def download_file_resumable(
     cancel_event: Optional[threading.Event] = None,
     max_retries: int = 3,
     timeout: int = 45,
+    fallback_urls: Optional[list[str]] = None,
+    parallel_workers: Optional[int] = None,
 ) -> tuple[bool, str]:
     """
     Resumable HTTPS downloader using `.part` staging in installer_cache.
-    Supports Pause/Resume, Cancel, Speed/ETA reporting, retries, and SHA-256/Authenticode checks.
+    Supports multi-mirror fallback, parallel HTTP Range chunks for large files,
+    Pause/Resume, Cancel, Speed/ETA reporting, retries, and SHA-256/Authenticode checks.
     """
-    if not is_trusted_download_url(url):
+    worker_limit = PARALLEL_WORKERS if parallel_workers is None else parallel_workers
+    candidate_urls = [u for u in ([url] + list(fallback_urls or [])) if u]
+    trusted_urls = [u for u in candidate_urls if is_trusted_download_url(u)]
+    if not trusted_urls:
         return False, f"Untrusted or non-HTTPS URL blocked: {url}"
 
     cache_dir = get_app_data_dir() / "installer_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached_ready = cache_dir / dest_path.name
     part_file = cache_dir / f"{dest_path.name}.part"
+    meta_file = cache_dir / f"{dest_path.name}.chunks.json"
 
     # Reuse already verified cached file immediately
     if cached_ready.is_file() and verify_method == "sha256" and expected_sha256:
@@ -565,104 +806,151 @@ def download_file_resumable(
     headers_base = {"User-Agent": APP_USER_AGENT}
     last_err = "Unknown download error"
 
-    for attempt in range(1, max_retries + 1):
-        if cancel_event and cancel_event.is_set():
-            return False, "Cancelled by user"
+    for mirror_url in trusted_urls:
+        for attempt in range(1, max_retries + 1):
+            if cancel_event and cancel_event.is_set():
+                return False, "Cancelled by user"
 
-        existing_bytes = part_file.stat().st_size if part_file.is_file() else 0
-        if expected_bytes > 0 and existing_bytes > expected_bytes:
-            part_file.unlink(missing_ok=True)
-            existing_bytes = 0
-
-        req_headers = dict(headers_base)
-        if existing_bytes > 0:
-            req_headers["Range"] = f"bytes={existing_bytes}-"
-
-        try:
-            with requests.get(url, headers=req_headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
-                if not is_trusted_download_url(resp.url):
-                    return False, f"Redirected to untrusted host: {resp.url}"
-
-                if resp.status_code == 416:
-                    # Range not satisfiable (maybe file already complete or server size changed)
-                    if expected_bytes > 0 and existing_bytes == expected_bytes:
-                        pass
-                    else:
-                        part_file.unlink(missing_ok=True)
-                        continue
-
-                resp.raise_for_status()
-                is_partial = resp.status_code == 206
-                if not is_partial and existing_bytes > 0:
-                    # Server ignored Range header; restart cleanly
-                    existing_bytes = 0
-                    mode = "wb"
-                elif is_partial:
-                    mode = "ab"
-                else:
-                    mode = "wb"
-
-                content_len = int(resp.headers.get("Content-Length", 0) or 0)
-                total_size = (existing_bytes + content_len) if (is_partial and content_len > 0) else (content_len or expected_bytes)
-
-                downloaded = existing_bytes
-                t_start = time.monotonic()
-                bytes_this_run = 0
-                last_emit = 0.0
-
-                with open(part_file, mode) as fh:
-                    for chunk in resp.iter_content(chunk_size=256 * 1024):
-                        while pause_event and pause_event.is_set():
+            try:
+                use_parallel = (
+                    worker_limit > 1
+                    and (expected_bytes == 0 or expected_bytes >= PARALLEL_MIN_BYTES)
+                    and not (part_file.is_file() and not meta_file.is_file())
+                )
+                if use_parallel:
+                    supports_range, probed_total, resolved_url, trust_err = _probe_range_support(
+                        mirror_url, headers_base, timeout
+                    )
+                    if trust_err:
+                        last_err = trust_err
+                        break
+                    if supports_range and probed_total >= PARALLEL_MIN_BYTES and (
+                        expected_bytes <= 0 or abs(probed_total - expected_bytes) <= max(4096, expected_bytes // 100)
+                    ):
+                        ok_par, msg_par = _download_parallel_ranges(
+                            resolved_url=resolved_url,
+                            part_file=part_file,
+                            meta_file=meta_file,
+                            total_size=probed_total,
+                            expected_sha256=expected_sha256,
+                            headers_base=headers_base,
+                            timeout=timeout,
+                            workers=worker_limit,
+                            progress_cb=progress_cb,
+                            pause_event=pause_event,
+                            cancel_event=cancel_event,
+                        )
+                        if not ok_par:
                             if cancel_event and cancel_event.is_set():
-                                return False, "Paused and cancelled by user"
-                            time.sleep(0.15)
-                        if cancel_event and cancel_event.is_set():
-                            return False, "Cancelled by user"
-                        if not chunk:
+                                return False, msg_par
+                            last_err = msg_par
+                            logger.warning("Parallel download error on %s (%s/%s): %s", mirror_url, attempt, max_retries, msg_par)
+                            if attempt < max_retries:
+                                time.sleep(min(4, attempt * 1.5))
                             continue
-                        fh.write(chunk)
-                        n = len(chunk)
-                        downloaded += n
-                        bytes_this_run += n
 
-                        now = time.monotonic()
-                        if progress_cb and (now - last_emit >= 0.15 or (total_size > 0 and downloaded >= total_size)):
-                            elapsed = max(0.05, now - t_start)
-                            speed = bytes_this_run / elapsed
-                            rem = max(0, total_size - downloaded) if total_size > 0 else 0
-                            eta = (rem / speed) if speed > 1.0 and total_size > 0 else 0.0
-                            progress_cb(downloaded, total_size, speed, eta)
-                            last_emit = now
+                        ok_v, reason_v = _verify_part_integrity(part_file, verify_method, expected_sha256, expected_signer)
+                        if not ok_v:
+                            part_file.unlink(missing_ok=True)
+                            meta_file.unlink(missing_ok=True)
+                            last_err = reason_v
+                            continue
 
-            # Verify integrity before promoting from `.part`
-            if verify_method == "authenticode":
-                ok_sig, reason_sig = verify_authenticode_signature(part_file, expected_signer or "Microsoft Corporation")
-                if not ok_sig:
+                        meta_file.unlink(missing_ok=True)
+                        os.replace(part_file, cached_ready)
+                        dest_path.parent.mkdir(parents=True, exist_ok=True)
+                        if cached_ready.resolve() != dest_path.resolve():
+                            shutil.copy2(cached_ready, dest_path)
+                        return True, "Verified"
+
+                # Single-stream resumable download fallback (also used for small files and unit tests)
+                if meta_file.is_file():
+                    meta_file.unlink(missing_ok=True)
                     part_file.unlink(missing_ok=True)
-                    last_err = reason_sig
-                    continue
-            else:
-                ok_hash, reason_hash = verify_downloaded_file(part_file, expected_sha256=expected_sha256 or None, min_bytes=100)
-                if not ok_hash:
+
+                existing_bytes = part_file.stat().st_size if part_file.is_file() else 0
+                if expected_bytes > 0 and existing_bytes > expected_bytes:
                     part_file.unlink(missing_ok=True)
-                    last_err = reason_hash
+                    existing_bytes = 0
+
+                req_headers = dict(headers_base)
+                if existing_bytes > 0:
+                    req_headers["Range"] = f"bytes={existing_bytes}-"
+
+                with requests.get(mirror_url, headers=req_headers, stream=True, timeout=timeout, allow_redirects=True) as resp:
+                    if not is_trusted_download_url(resp.url):
+                        last_err = f"Redirected to untrusted host: {resp.url}"
+                        break
+
+                    if resp.status_code == 416:
+                        if expected_bytes > 0 and existing_bytes == expected_bytes:
+                            pass
+                        else:
+                            part_file.unlink(missing_ok=True)
+                            continue
+
+                    resp.raise_for_status()
+                    is_partial = resp.status_code == 206
+                    if not is_partial and existing_bytes > 0:
+                        existing_bytes = 0
+                        mode = "wb"
+                    elif is_partial:
+                        mode = "ab"
+                    else:
+                        mode = "wb"
+
+                    content_len = int(resp.headers.get("Content-Length", 0) or 0)
+                    total_size = (existing_bytes + content_len) if (is_partial and content_len > 0) else (content_len or expected_bytes)
+
+                    downloaded = existing_bytes
+                    t_start = time.monotonic()
+                    bytes_this_run = 0
+                    last_emit = 0.0
+
+                    with open(part_file, mode) as fh:
+                        for chunk in resp.iter_content(chunk_size=256 * 1024):
+                            if _wait_if_paused(pause_event, cancel_event):
+                                return False, "Paused and cancelled by user" if (pause_event and pause_event.is_set()) else "Cancelled by user"
+                            if not chunk:
+                                continue
+                            fh.write(chunk)
+                            n = len(chunk)
+                            downloaded += n
+                            bytes_this_run += n
+
+                            now = time.monotonic()
+                            if progress_cb and (now - last_emit >= 0.15 or (total_size > 0 and downloaded >= total_size)):
+                                elapsed = max(0.05, now - t_start)
+                                speed = bytes_this_run / elapsed
+                                rem = max(0, total_size - downloaded) if total_size > 0 else 0
+                                eta = (rem / speed) if speed > 1.0 and total_size > 0 else 0.0
+                                progress_cb(downloaded, total_size, speed, eta)
+                                last_emit = now
+
+                ok_v, reason_v = _verify_part_integrity(part_file, verify_method, expected_sha256, expected_signer)
+                if not ok_v:
+                    part_file.unlink(missing_ok=True)
+                    last_err = reason_v
                     continue
 
-            os.replace(part_file, cached_ready)
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            if cached_ready.resolve() != dest_path.resolve():
-                shutil.copy2(cached_ready, dest_path)
-            return True, "Verified"
+                os.replace(part_file, cached_ready)
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                if cached_ready.resolve() != dest_path.resolve():
+                    shutil.copy2(cached_ready, dest_path)
+                return True, "Verified"
 
-        except requests.exceptions.RequestException as exc:
-            last_err = f"Network error (attempt {attempt}/{max_retries}): {exc}"
-            logger.warning(last_err)
-            if attempt < max_retries and not (cancel_event and cancel_event.is_set()):
-                time.sleep(min(4, attempt * 1.5))
-        except Exception as exc:
-            last_err = str(exc)
-            logger.error("Download error: %s", exc)
-            break
+            except requests.exceptions.RequestException as exc:
+                last_err = f"Network error (attempt {attempt}/{max_retries}): {exc}"
+                logger.warning("%s [%s]", last_err, mirror_url)
+                resp_obj = getattr(exc, "response", None)
+                if resp_obj is not None and getattr(resp_obj, "status_code", 0) in (403, 404, 410):
+                    break
+                if attempt < max_retries and not (cancel_event and cancel_event.is_set()):
+                    time.sleep(min(4, attempt * 1.5))
+            except Exception as exc:
+                last_err = str(exc)
+                logger.error("Download error: %s", exc)
+                break
 
     return False, last_err
 
@@ -716,6 +1004,7 @@ def execute_install_plan(
             progress_cb=_on_prog,
             pause_event=pause_event,
             cancel_event=cancel_event,
+            fallback_urls=task.fallback_urls,
         )
         if not ok:
             errors.append(f"{task.label}: {msg}")

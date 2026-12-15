@@ -38,6 +38,8 @@ TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "aka.ms",
     "download.visualstudio.microsoft.com",
     "download.microsoft.com",
+    "www.gyan.dev",
+    "gyan.dev",
 )
 
 
