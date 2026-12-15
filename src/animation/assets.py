@@ -81,11 +81,34 @@ def _load_ui_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | Imag
 class AssetLibrary:
     """Draws richly detailed, style-cohesive 2D vector props & environments."""
 
-    _BG_CACHE: dict[tuple[str, int, int, str, str], Image.Image] = {}
+    _BG_CACHE: dict[tuple, Image.Image] = {}
+    _PROP_CACHE: dict[tuple, Image.Image] = {}
+    _MAX_BG_CACHE: int = 24
+    _MAX_PROP_CACHE: int = 96
+
+    @classmethod
+    def configure_ram_budget(cls, ram_gb: int = 3) -> None:
+        """Bound sprite and backdrop cache sizes to the user's configured render RAM ceiling."""
+        gb = max(1, int(ram_gb or 3))
+        if gb <= 2:
+            cls._MAX_BG_CACHE = 6
+            cls._MAX_PROP_CACHE = 40
+        elif gb == 3:
+            cls._MAX_BG_CACHE = 16
+            cls._MAX_PROP_CACHE = 80
+        else:
+            cls._MAX_BG_CACHE = 28
+            cls._MAX_PROP_CACHE = 140
+
+    @classmethod
+    def clear_caches(cls) -> None:
+        """Release cached backgrounds and props after render completion."""
+        cls._BG_CACHE.clear()
+        cls._PROP_CACHE.clear()
 
     def __init__(self, style_params: dict[str, Any]) -> None:
         self.sp = style_params
-        self.style_id = str(style_params.get("id", "a1_classic_bw"))
+        self.style_id = str(style_params.get("id", "s1_rsa_whiteboard"))
         self.variant = str(style_params.get("variant", "default"))
 
     # ------------------------------------------------------------------
@@ -119,11 +142,30 @@ class AssetLibrary:
             except Exception:
                 pass
 
+        STATIC_PROPS = {
+            "HOUSE", "BUILDING", "OFFICE", "MONEY", "CAR", "TREE", "TABLE", "CHAIR",
+            "LAPTOP", "BOOK", "SCROLL", "STAR", "BAG", "TROPHY", "CROWN", "SIGN",
+            "ENVELOPE", "PLANT", "SPEECH_BUBBLE", "THOUGHT_BUBBLE",
+        }
+        name_u = asset_name.upper()
         pad = max(14, int(max(w, h) * 0.35))
         spr_w = w + pad * 2
         spr_h = h + pad * 2
-        aa = 2
 
+        prop_key = None
+        if name_u in STATIC_PROPS:
+            prop_key = (
+                name_u, w, h, str(color or ""), self.style_id, self.variant,
+                str(self.sp.get("fg", "")), str(self.sp.get("accent", "")),
+                str(self.sp.get("line_width", 4.0)),
+            )
+            cached_lo = AssetLibrary._PROP_CACHE.get(prop_key)
+            if cached_lo is not None:
+                off_x, off_y, spr_img = cached_lo
+                base_img.alpha_composite(spr_img, (int(x - pad + off_x), int(y - pad + off_y)))
+                return
+
+        aa = 2
         hi = Image.new("RGBA", (spr_w * aa, spr_h * aa), (0, 0, 0, 0))
         hi_draw = ImageDraw.Draw(hi)
 
@@ -143,8 +185,22 @@ class AssetLibrary:
         finally:
             self.sp["line_width"] = saved_lw
 
-        lo = hi.resize((spr_w, spr_h), Image.Resampling.BICUBIC)
-        base_img.alpha_composite(lo, (int(x - pad), int(y - pad)))
+        bbox = hi.getbbox()
+        if bbox is None:
+            return
+        bx0 = bbox[0] & ~1
+        by0 = bbox[1] & ~1
+        bx1 = min(spr_w * aa, (bbox[2] + 1) & ~1)
+        by1 = min(spr_h * aa, (bbox[3] + 1) & ~1)
+        cw = max(2, (bx1 - bx0) // aa)
+        ch = max(2, (by1 - by0) // aa)
+        lo = hi.crop((bx0, by0, bx1, by1)).resize((cw, ch), Image.Resampling.BILINEAR)
+        off_x, off_y = bx0 // aa, by0 // aa
+        if prop_key is not None:
+            if len(AssetLibrary._PROP_CACHE) >= AssetLibrary._MAX_PROP_CACHE:
+                AssetLibrary._PROP_CACHE.clear()
+            AssetLibrary._PROP_CACHE[prop_key] = (off_x, off_y, lo)
+        base_img.alpha_composite(lo, (int(x - pad + off_x), int(y - pad + off_y)))
 
     def draw_asset(
         self,
@@ -293,7 +349,8 @@ class AssetLibrary:
 
     def _ink(self) -> str:
         fg = self.sp.get("fg", "#111111")
-        if self.style_id in ("a6_amber_noir", "b4_survival_thriller") and _is_dark_hex(fg):
+        is_noir = self.sp.get("lighting_mode") == "amber_noir" or self.sp.get("line_technique") in ("noir_rim", "glowing_crt")
+        if (is_noir or _is_dark_hex(self.sp.get("bg", "#FFFFFF"))) and _is_dark_hex(fg):
             return self.sp.get("accent", "#F59E0B")
         return fg
 
@@ -318,7 +375,8 @@ class AssetLibrary:
         roof_pts = [(x - 6, body_y), (x + w // 2, y), (x + w + 6, body_y)]
         draw.polygon(roof_pts, fill=acc, outline=fg, width=lw)
         # Body
-        wall_fill = _lighten(acc2, 0.75) if self.style_id != "a1_classic_bw" else self.sp.get("head_fill", "#FFFFFF")
+        minimal_paper = self.style_id in ("s1_rsa_whiteboard", "s4_notion_startup", "s15_minimalist_accent", "a1_classic_bw")
+        wall_fill = self.sp.get("head_fill", "#FFFFFF") if minimal_paper else _lighten(acc2, 0.75)
         draw.rectangle([x, body_y, x + w, y + h], fill=wall_fill, outline=fg, width=lw)
         # Arched Door
         dw, dh = int(w * 0.22), int(body_h * 0.48)
@@ -432,7 +490,7 @@ class AssetLibrary:
     def _draw_tree(self, draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int) -> None:
         fg = self._ink()
         acc2 = self.sp.get("accent_secondary", "#16A34A")
-        leaf_c = "#22C55E" if self.style_id != "a6_amber_noir" else "#1E293B"
+        leaf_c = "#1E293B" if (self.sp.get("lighting_mode") == "amber_noir" or self.style_id == "a6_amber_noir") else "#22C55E"
         lw = max(2, int(self.sp.get("line_width", 3)))
         trunk_w = max(7, w // 5)
         trunk_h = int(h * 0.38)
@@ -446,7 +504,7 @@ class AssetLibrary:
     def _draw_table(self, draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int) -> None:
         fg = self._ink()
         lw = max(2, int(self.sp.get("line_width", 3)))
-        if self.style_id == "a4_cozy_storytelling":
+        if self.style_id in ("s7_ghibli_watercolor", "a4_cozy_storytelling") or self.sp.get("primary_outfit") == "cozy_sweater":
             # Round bistro cafe table with pedestal base + open notebook!
             top_ry = max(8, h // 5)
             cx = x + w // 2
@@ -1135,7 +1193,7 @@ class AssetLibrary:
         Supports both LCM DreamShaper AI concept art and procedural AI backgrounds.
         Created by Atharv Hatwar.
         """
-        sid = str(style or style_params.get("id", "a1_classic_bw"))
+        sid = str(style or style_params.get("id", "s1_rsa_whiteboard"))
         var = str(style_params.get("variant", "default"))
         narr = str(scene.get("narration", "")).strip() if scene else ""
         sc_id = int(scene.get("id", 0)) if scene else 0
@@ -1159,7 +1217,7 @@ class AssetLibrary:
                     seed=int(narr_hash, 16) if narr_hash else None,
                 )
                 if lcm_bg is not None:
-                    if len(AssetLibrary._BG_CACHE) > 24:
+                    if len(AssetLibrary._BG_CACHE) >= AssetLibrary._MAX_BG_CACHE:
                         AssetLibrary._BG_CACHE.clear()
                     AssetLibrary._BG_CACHE[key] = lcm_bg
                     return lcm_bg
@@ -1183,7 +1241,7 @@ class AssetLibrary:
         if grain > 0.01:
             img = AssetLibrary._apply_paper_grain(img, grain)
 
-        if len(AssetLibrary._BG_CACHE) > 24:
+        if len(AssetLibrary._BG_CACHE) >= AssetLibrary._MAX_BG_CACHE:
             AssetLibrary._BG_CACHE.clear()
         AssetLibrary._BG_CACHE[key] = img
         return img
@@ -1209,6 +1267,26 @@ class AssetLibrary:
     def _grad(draw: ImageDraw.ImageDraw, w: int, h: int, top: str, bottom: str) -> None:
         tr, tg, tb, _ = _hex_to_rgba(top)
         br, bg, bb, _ = _hex_to_rgba(bottom)
+        target_img = getattr(draw, "_image", None)
+        if target_img is not None and w > 0 and h > 0:
+            try:
+                rows = 256
+                strip = Image.new("RGBA", (1, rows))
+                pixels = [
+                    (
+                        int(tr + (br - tr) * (i / 255.0)),
+                        int(tg + (bg - tg) * (i / 255.0)),
+                        int(tb + (bb - tb) * (i / 255.0)),
+                        255,
+                    )
+                    for i in range(rows)
+                ]
+                strip.putdata(pixels)
+                grad = strip.resize((w, h), Image.Resampling.BILINEAR)
+                target_img.paste(grad if target_img.mode == "RGBA" else grad.convert(target_img.mode), (0, 0))
+                return
+            except Exception:
+                pass
         step = max(1, h // 180)
         for y in range(0, h, step):
             t = y / max(h - 1, 1)
@@ -1256,8 +1334,8 @@ class AssetLibrary:
         lw = max(2, int(float(sp.get("line_width", 4)) * (w / 720.0)))
         floor_y = int(h * 0.74)
 
-        # Dispatch dedicated art direction per StylePack!
-        if sid == "a1_classic_bw":
+        # Dispatch dedicated art direction per active StylePack (plus legacy aliases)
+        if sid in ("s1_rsa_whiteboard", "s15_minimalist_accent", "a1_classic_bw"):
             var = str(sp.get("variant", "black_on_white"))
             if var == "spotlight_chaos":
                 # Pitch-black canvas + tangled glowing violet chaotic scribbles + crisp white spotlight orb!
@@ -1306,7 +1384,7 @@ class AssetLibrary:
                 draw.line([(0, floor_y), (w, floor_y)], fill=fg, width=max(2, lw // 2))
                 AssetLibrary._add_location_silhouettes(draw, bg_name, w, h, floor_y, fg, acc, outline_only=True, lw=lw)
 
-        elif sid == "a2_modern_pop":
+        elif sid in ("s3_retro_pop_comic", "s4_notion_startup", "s8_shonen_manga", "a2_modern_pop"):
             # Crisp 3D perspective studio gallery room (receding left/right walls + foreshortened floor grid + white 3D plinth)
             var = str(sp.get("variant", "minimal_tech"))
             AssetLibrary._grad(draw, w, h, bg, bg2)
@@ -1383,7 +1461,7 @@ class AssetLibrary:
             draw.line([(hx_c, hy_c), (hx_c, hy_c + 18)], fill=wall_col, width=max(2, lw // 3))
             draw.line([(hx_c - 10, hy_c + 8), (hx_c + 14, hy_c - 6)], fill=wall_col, width=max(2, lw // 3))
 
-        elif sid == "a4_cozy_storytelling":
+        elif sid in ("s7_ghibli_watercolor", "s13_cinematic_storyteller", "a4_cozy_storytelling"):
             # Sunlit slice-of-life European cafe street OR golden-hour cozy room/park/station
             if bg_name in ("CAFE", "STREET"):
                 AssetLibrary._grad(draw, w, h, "#DCE6E8", "#F7E7CE")
@@ -1470,7 +1548,7 @@ class AssetLibrary:
                 draw.rectangle([0, floor_y, w, h], fill="#334155")
                 draw.line([(0, floor_y), (w, floor_y)], fill=fg, width=lw)
 
-        elif sid == "a6_amber_noir":
+        elif sid in ("s5_dark_gold_wealth", "s12_cinematic_noir", "a6_amber_noir"):
             # Deep plum-obsidian twilight sky + glowing amber city skyline + wet reflections + Venetian blinds
             AssetLibrary._grad(draw, w, h, "#090712", "#22122C")
             # Warm glowing full moon / amber mist behind city
@@ -1508,7 +1586,7 @@ class AssetLibrary:
             draw.line([(0, floor_y), (w, floor_y)], fill=fg, width=max(3, lw // 2))
             AssetLibrary._add_location_silhouettes(draw, bg_name, w, h, floor_y, fg, acc, outline_only=False, lw=lw, soft=True)
 
-        elif sid == "b3_retro_tv":
+        elif sid in ("s2_cyberpunk_neon", "s9_retro_arcade", "s10_blueprint_cad", "b3_retro_tv"):
             AssetLibrary._grad(draw, w, h, "#050A0E", "#0C1821")
             # CRT phosphor glow oval in center
             cx, cy = w // 2, h // 2
@@ -1518,7 +1596,7 @@ class AssetLibrary:
             draw.line([(0, floor_y), (w, floor_y)], fill="#2DD4BF", width=max(2, lw // 2))
             AssetLibrary._add_location_silhouettes(draw, bg_name, w, h, floor_y, "#134E4A", acc, outline_only=True, lw=lw)
 
-        elif sid == "b4_survival_thriller":
+        elif sid in ("s11_graffiti_punk", "b4_survival_thriller"):
             # Dramatic dark storm sky + sharp flashlight spotlight cone + jagged mountain/forest silhouettes
             AssetLibrary._grad(draw, w, h, "#060912", "#172338")
             # Jagged storm peaks & dark trees in midground
@@ -1529,7 +1607,7 @@ class AssetLibrary:
             draw.rectangle([0, floor_y, w, h], fill="#04060D")
             draw.line([(0, floor_y), (w, floor_y)], fill="#475569", width=max(2, lw // 2))
 
-        elif sid == "b5_character_explainer":
+        elif sid in ("s6_chalkboard_academy", "s14_chameleon_adaptive", "b5_character_explainer"):
             AssetLibrary._grad(draw, w, h, "#FCF9F2", "#EFE8D6")
             # Subtle dot-matrix notebook grid
             dot_c = "#CBD5E1"

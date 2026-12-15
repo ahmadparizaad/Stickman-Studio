@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import importlib.util
 import logging
 import os
 import re
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # Constants
 DEFAULT_MODEL_ID = "SimianLuo/LCM_Dreamshaper_v7"
-CACHE_DIR = Path("cache") / "lcm_backgrounds"
+CACHE_DIR = Path.home() / "AppData" / "Local" / "OfflineStickmanStudio" / "cache" / "lcm_backgrounds"
 
 
 class LCMImageEngine:
@@ -52,17 +53,17 @@ class LCMImageEngine:
 
     @classmethod
     def is_available(cls) -> bool:
-        """Check if torch and diffusers packages are installed."""
-        try:
-            import torch
-            import diffusers
-            return True
-        except ImportError:
-            return False
+        """Check if torch and diffusers packages are installed without eagerly importing them."""
+        return (
+            importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("diffusers") is not None
+        )
 
     @classmethod
     def has_cuda(cls) -> bool:
         """Check if CUDA acceleration is available on this system."""
+        if not cls.is_available():
+            return False
         try:
             import torch
             return bool(torch.cuda.is_available())

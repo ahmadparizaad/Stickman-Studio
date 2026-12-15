@@ -351,16 +351,19 @@ class StyleCard(QFrame):
         self._current_variant: Optional[str] = self.pack.variations[0][0] if self.pack.variations else None
         self._thumb_w = 132 if hero else 136
         self._thumb_h = 152 if hero else 160
+        self._variant_worker: Optional[_PreviewRenderWorker] = None
 
         self.setObjectName("styleCard")
         self.setProperty("selected", "false")
         self.setProperty("isAuto", "true" if hero else "false")
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(f"{self.pack.name} style")
         self.setMinimumWidth(190)
         if hero:
-            self.setFixedHeight(192)
+            self.setFixedHeight(196)
         else:
-            self.setFixedHeight(282 if self.pack.variations else 252)
+            self.setFixedHeight(294 if self.pack.variations else 264)
         self.setFrameShape(QFrame.StyledPanel)
 
         if hero:
@@ -445,6 +448,7 @@ class StyleCard(QFrame):
         desc_lbl.setAlignment(Qt.AlignCenter)
         desc_lbl.setFont(QFont("Segoe UI", 8))
         desc_lbl.setWordWrap(True)
+        desc_lbl.setMinimumHeight(28)
         desc_lbl.setStyleSheet("color: #94A3B8; background: transparent;")
         layout.addWidget(desc_lbl)
 
@@ -479,8 +483,12 @@ class StyleCard(QFrame):
         self._current_variant = self._var_combo.currentData()
         job = self._load_cached_or_placeholder()
         if job:
-            px = render_style_preview_pixmap(self._style_id, variant=self._current_variant, w=self._thumb_w, h=self._thumb_h)
-            self._preview_lbl.setPixmap(px)
+            if self._variant_worker is not None and self._variant_worker.isRunning():
+                self._variant_worker.stop()
+                self._variant_worker.wait(250)
+            self._variant_worker = _PreviewRenderWorker([job], self)
+            self._variant_worker.preview_ready.connect(lambda _s, _v, img: self.apply_rendered_image(img))
+            self._variant_worker.start()
         self.clicked.emit(self._style_id)
         if self._current_variant:
             self.variant_selected.emit(self._style_id, self._current_variant)
@@ -497,10 +505,11 @@ class StyleCard(QFrame):
                 self._var_combo.setCurrentIndex(i)
                 self._var_combo.blockSignals(False)
                 self._current_variant = variant
-                if self._load_cached_or_placeholder():
-                    self._preview_lbl.setPixmap(
-                        render_style_preview_pixmap(self._style_id, variant=variant, w=self._thumb_w, h=self._thumb_h)
-                    )
+                job = self._load_cached_or_placeholder()
+                if job:
+                    self._variant_worker = _PreviewRenderWorker([job], self)
+                    self._variant_worker.preview_ready.connect(lambda _s, _v, img: self.apply_rendered_image(img))
+                    self._variant_worker.start()
                 break
 
     @property
@@ -521,6 +530,13 @@ class StyleCard(QFrame):
         if event.button() == Qt.LeftButton:
             self.clicked.emit(self._style_id)
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit(self._style_id)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class StyleSelector(QWidget):
@@ -547,6 +563,12 @@ class StyleSelector(QWidget):
             self._worker.stop()
             self._worker.requestInterruption()
             self._worker.wait(1500)
+        for card in self._cards.values():
+            vw = getattr(card, "_variant_worker", None)
+            if vw is not None and vw.isRunning():
+                vw.stop()
+                vw.requestInterruption()
+                vw.wait(800)
 
     def _setup_ui(self) -> None:
         outer = QVBoxLayout(self)

@@ -43,7 +43,7 @@ if not defined PY_CMD if exist "C:\Python311\python.exe" (
 )
 
 if not defined PY_CMD (
-    echo ERROR: Python 3.10+ was not found on PATH.
+    echo ERROR: Python 3.11+ was not found on PATH.
     echo Please install Python from https://www.python.org/
     echo Or run setup_windows.bat to auto-configure.
     pause

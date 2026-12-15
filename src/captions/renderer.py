@@ -37,7 +37,17 @@ _WINDOWS_FONT_CANDIDATES: list[tuple[str, str]] = [
     ("Tahoma", "tahoma.ttf"),
 ]
 
-_WINDOWS_FONT_DIR = Path("C:/Windows/Fonts")
+_BUNDLED_FONT_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+_SYSTEM_FONT_DIRS = [
+    _BUNDLED_FONT_DIR,
+    Path("C:/Windows/Fonts"),
+    Path("/usr/share/fonts/truetype/dejavu"),
+    Path("/usr/share/fonts/truetype/liberation"),
+]
+_BUNDLED_FONT_FILES: list[tuple[str, str]] = [
+    ("Caveat", "Caveat.ttf"),
+    ("Noto Sans", "NotoSans.ttf"),
+]
 
 
 class CaptionRenderer:
@@ -54,7 +64,7 @@ class CaptionRenderer:
         highlight_color: str = "",
         position: str = "auto",
         font_name: str = "",
-        style_id: str = "a1_classic_bw",
+        style_id: str = "s1_rsa_whiteboard",
         style_variant: Optional[str] = None,
     ) -> None:
         self.width = width
@@ -85,20 +95,33 @@ class CaptionRenderer:
             return self._font_cache[size]
 
         font: ImageFont.FreeTypeFont | ImageFont.ImageFont | None = None
-        candidates = list(_WINDOWS_FONT_CANDIDATES)
+        candidates = list(_BUNDLED_FONT_FILES) + list(_WINDOWS_FONT_CANDIDATES)
         if self.font_name:
             preferred = [c for c in candidates if self.font_name.lower() in c[0].lower()]
             others = [c for c in candidates if c not in preferred]
             candidates = preferred + others
 
         for _name, filename in candidates:
-            fp = _WINDOWS_FONT_DIR / filename
-            if fp.exists():
-                try:
-                    font = ImageFont.truetype(str(fp), size)
-                    break
-                except OSError:
-                    continue
+            for font_dir in _SYSTEM_FONT_DIRS:
+                fp = font_dir / filename
+                if fp.exists():
+                    try:
+                        font = ImageFont.truetype(str(fp), size)
+                        break
+                    except OSError:
+                        continue
+            if font is not None:
+                break
+
+        if font is None:
+            for bundled_name in ("NotoSans.ttf", "Caveat.ttf"):
+                bp = _BUNDLED_FONT_DIR / bundled_name
+                if bp.exists():
+                    try:
+                        font = ImageFont.truetype(str(bp), size)
+                        break
+                    except OSError:
+                        pass
 
         if font is None:
             font = ImageFont.load_default()
@@ -132,9 +155,16 @@ class CaptionRenderer:
             text = text.upper()
 
         font_scale: float = float(caption_event.get("font_scale", 1.0))
-        # Auto-scale font size smoothly to canvas dimensions for crisp readability on mobile
+        # Honor user-configured font size proportionally relative to baseline 38px at canvas resolution
         target_auto_size = max(18, int(min(self.width, self.height) * 0.046))
-        font_size = max(16, min(int(max(self.base_font_size, target_auto_size) * font_scale), int(min(self.width, self.height) * 0.068)))
+        user_ratio = max(0.55, min(2.0, float(self.base_font_size) / 38.0))
+        font_size = max(
+            16,
+            min(
+                int(target_auto_size * user_ratio * font_scale),
+                int(min(self.width, self.height) * 0.085),
+            ),
+        )
         font = self.load_font(font_size)
 
         safe_x1, safe_y1, safe_x2, safe_y2 = self.get_safe_area()
@@ -158,7 +188,7 @@ class CaptionRenderer:
             )
         elif style == "minimal":
             return self._render_minimal(
-                frame, lines, safe_x1, safe_x2, safe_y1, safe_y2, caption_event
+                frame, lines, safe_x1, safe_x2, safe_y1, safe_y2, caption_event, font_size=font_size
             )
         else:
             return self._render_normal(
@@ -229,7 +259,9 @@ class CaptionRenderer:
         a = self.pill_alpha if alpha is None else alpha
         rad = max(10, min(20, (y2 - y1) // 3))
         d.rounded_rectangle([x1, y1, x2, y2], radius=rad, fill=(*bg_rgb, a))
-        return Image.alpha_composite(frame.convert("RGBA"), ov).convert("RGB")
+        if frame.mode == "RGBA":
+            return Image.alpha_composite(frame, ov)
+        return Image.alpha_composite(frame.convert("RGBA"), ov).convert(frame.mode)
 
     # ------------------------------------------------------------------
     # Style-specific Renderers
@@ -446,8 +478,10 @@ class CaptionRenderer:
         safe_y1: int,
         safe_y2: int,
         caption_event: dict,
+        font_size: Optional[int] = None,
     ) -> Image.Image:
-        small_size = max(14, int(self.base_font_size * 0.78))
+        base_sz = font_size if font_size is not None else self.base_font_size
+        small_size = max(14, int(base_sz * 0.78))
         small_font = self.load_font(small_size)
         line_h = small_size + 6
         total_h = line_h * len(lines)

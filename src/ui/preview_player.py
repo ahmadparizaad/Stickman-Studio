@@ -11,8 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
     from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -134,6 +134,8 @@ class PreviewPlayer(QWidget):
         self._playing: bool = False
         self._native_mode: bool = False
         self._is_user_seeking: bool = False
+        self._safe_zones_enabled: bool = False
+        self._extract_thread: Any = None
         self._ffmpeg: Optional[str] = _find_ffmpeg(ffmpeg_path)
 
         self._media_player: Optional[QMediaPlayer] = None
@@ -229,6 +231,18 @@ class PreviewPlayer(QWidget):
         self._stop_btn.setEnabled(False)
         ctrl_row.addWidget(self._stop_btn)
 
+        self._safe_zone_btn = QPushButton("📐  Safe Zones")
+        self._safe_zone_btn.setCheckable(True)
+        self._safe_zone_btn.setToolTip("Toggle Reels/Shorts social UI safe-zone guides on preview frame")
+        self._safe_zone_btn.toggled.connect(self._on_safe_zone_toggled)
+        ctrl_row.addWidget(self._safe_zone_btn)
+
+        self._srt_btn = QPushButton("💬  Export .SRT")
+        self._srt_btn.setToolTip("Export companion SubRip (.srt) subtitles")
+        self._srt_btn.clicked.connect(self._export_srt)
+        self._srt_btn.setEnabled(False)
+        ctrl_row.addWidget(self._srt_btn)
+
         ctrl_row.addStretch()
 
         self._explorer_btn = QPushButton("📁  Open in Explorer")
@@ -242,6 +256,32 @@ class PreviewPlayer(QWidget):
         ctrl_row.addWidget(self._export_btn)
 
         root.addLayout(ctrl_row)
+
+    def _on_safe_zone_toggled(self, checked: bool) -> None:
+        self._safe_zones_enabled = bool(checked)
+        if checked and self._native_mode and self._frame_paths:
+            if self._view_stack:
+                self._view_stack.setCurrentWidget(self._display)
+            self._show_frame(self._current_frame)
+        elif not checked and self._native_mode and self._video_widget is not None and self._view_stack:
+            self._view_stack.setCurrentWidget(self._video_widget)
+        elif not self._native_mode and self._frame_paths:
+            self._show_frame(self._current_frame)
+
+    def _export_srt(self) -> None:
+        if not self._video_path:
+            return
+        srt_src = Path(self._video_path).with_suffix(".srt")
+        if not srt_src.exists():
+            QMessageBox.information(self, "No Subtitles Found", "No companion .srt file exists for this export yet.")
+            return
+        dest, _ = QFileDialog.getSaveFileName(self, "Export Subtitles (.srt)", srt_src.name, "SubRip (*.srt)")
+        if dest:
+            try:
+                shutil.copy2(srt_src, dest)
+                QMessageBox.information(self, "Exported", f"Subtitles saved to:\n{dest}")
+            except OSError as exc:
+                QMessageBox.warning(self, "Export Failed", str(exc))
 
     # ------------------------------------------------------------------
     # Frame extraction (Fallback mode)
@@ -342,7 +382,31 @@ class PreviewPlayer(QWidget):
                     Qt.KeepAspectRatio,
                     Qt.SmoothTransformation,
                 )
+                if self._safe_zones_enabled:
+                    scaled = self._paint_safe_zone_hud(scaled)
                 self._display.setPixmap(scaled)
+
+    @staticmethod
+    def _paint_safe_zone_hud(pixmap: QPixmap) -> QPixmap:
+        """Draw Reels/Shorts UI margin guide overlay directly onto preview pixmap."""
+        annotated = QPixmap(pixmap)
+        painter = QPainter(annotated)
+        try:
+            w, h = annotated.width(), annotated.height()
+            top_h = int(h * 0.14)
+            bot_h = int(h * 0.24)
+            right_w = int(w * 0.14)
+            painter.fillRect(0, 0, w, top_h, QColor(239, 68, 68, 55))
+            painter.fillRect(0, h - bot_h, w, bot_h, QColor(239, 68, 68, 55))
+            painter.fillRect(w - right_w, top_h, right_w, max(0, h - top_h - bot_h), QColor(245, 158, 11, 45))
+            pen = QPen(QColor("#22D3EE"))
+            pen.setWidth(2)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.drawRect(int(w * 0.04), top_h, int(w * 0.82), max(10, h - top_h - bot_h))
+        finally:
+            painter.end()
+        return annotated
 
     def _update_time_ui(self) -> None:
         current_sec = self._current_frame / self._fps if self._fps else 0
@@ -470,6 +534,7 @@ class PreviewPlayer(QWidget):
 
         self._duration = _get_video_duration(path, self._ffmpeg)
         self._total_lbl.setText(_fmt_time(self._duration))
+        self._srt_btn.setEnabled(Path(path).with_suffix(".srt").exists())
 
         # 1. Prefer native hardware playback (zero extraction lag, 100% sync)
         if self._media_player is not None and self._video_widget is not None:
@@ -490,13 +555,30 @@ class PreviewPlayer(QWidget):
             except Exception:
                 pass  # Fall back to frame extraction
 
-        # 2. Frame-based fallback
+        # 2. Frame-based fallback on non-blocking worker thread
         self._native_mode = False
         if self._view_stack:
             self._view_stack.setCurrentWidget(self._display)
         self._display.setText(f"Extracting preview frames…\n{os.path.basename(path)}")
 
-        success = self._extract_frames()
+        class _ExtractWorker(QThread):
+            done = Signal(bool)
+            def __init__(self, fn) -> None:
+                super().__init__()
+                self._fn = fn
+            def run(self) -> None:
+                self.done.emit(bool(self._fn()))
+
+        if self._extract_thread is not None and self._extract_thread.isRunning():
+            self._extract_thread.wait(1000)
+
+        self._extract_thread = _ExtractWorker(self._extract_frames)
+        self._extract_thread.done.connect(lambda ok: self._on_frames_extracted(ok, path))
+        self._extract_thread.start()
+
+    def _on_frames_extracted(self, success: bool, loaded_path: str) -> None:
+        if loaded_path != self._video_path:
+            return
         if success:
             if self._media_player is not None and self._audio_wav_path and os.path.exists(self._audio_wav_path):
                 try:
@@ -511,9 +593,7 @@ class PreviewPlayer(QWidget):
             self._export_btn.setEnabled(True)
             self._update_time_ui()
         else:
-            if not self._ffmpeg:
-                pass  # message already set
-            else:
+            if self._ffmpeg:
                 self._display.setText("Failed to extract preview frames.")
 
     def play(self) -> None:
@@ -601,5 +681,7 @@ class PreviewPlayer(QWidget):
         return self._current_frame / self._fps if self._fps else 0.0
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._extract_thread is not None and self._extract_thread.isRunning():
+            self._extract_thread.wait(1500)
         self._cleanup_temp()
         super().closeEvent(event)

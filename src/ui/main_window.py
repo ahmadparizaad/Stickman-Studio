@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QColorDialog,
     QComboBox,
@@ -42,13 +43,17 @@ from PySide6.QtWidgets import (
 
 from engine.scene_planner import ScenePlanner
 from styles.style_packs import resolve_style_pack
+from ui.batch_queue_panel import BatchQueuePanel
+from ui.brand_kit_dialog import BrandKitDialog
 from ui.cis_mode_panel import CISModePanel
 from ui.dual_script_editor import DualVoiceScriptEditor
 from ui.preview_player import PreviewPlayer
 from ui.progress_dialog import ProgressDialog
 from ui.settings_dialog import SettingsDialog
+from ui.storyboard_dialog import StoryboardDialog
 from ui.style_cards import StyleSelector
 from ui.voice_panel import VoicePanel
+from utils.security_utils import atomic_write_json
 from utils.system_info import get_system_summary
 
 logger = logging.getLogger(__name__)
@@ -436,13 +441,15 @@ class MainWindow(QMainWindow):
 
         self._gen_thread: Optional[GenerationThread] = None
         self._script_thread: Optional[ScriptWorkerThread] = None
+        self._preview_worker: Optional[ScriptWorkerThread] = None
+        self._storyboard_worker: Optional[QThread] = None
         self._status_worker: Optional[_StatusCheckWorker] = None
         self._progress_dlg: Optional[ProgressDialog] = None
         self._custom_music_path: str = ""
         self._highlight_color: str = str(self.config.get("caption_highlight_color", ""))
         self._last_params: Optional[dict] = None
         self._last_output_path: str = ""
-        self._projects_dir = Path("projects")
+        self._projects_dir = Path(self.config.get_projects_dir())
         self._projects_dir.mkdir(parents=True, exist_ok=True)
         self._cis_mode_active: bool = False
 
@@ -458,6 +465,7 @@ class MainWindow(QMainWindow):
 
         self._setup_ui()
         self._connect_signals()
+        self._setup_shortcuts()
         self._populate_voices()
         self._load_settings()
         self._refresh_recent_projects()
@@ -466,10 +474,21 @@ class MainWindow(QMainWindow):
         self._status_bar.showMessage("🟢 Stickman Studio Ready • Checking local AI engines…")
         QTimer.singleShot(80, self._check_ollama_status)
 
-        # Refresh status periodically without blocking UI
+        # Refresh status periodically without blocking UI (TTL-cached GPU probe inside system_info)
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._check_ollama_status)
-        self._status_timer.start(30000)
+        self._status_timer.start(60000)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.cleanup_workers)
+
+    def _setup_shortcuts(self) -> None:
+        """Register accessible keyboard shortcuts for core studio actions."""
+        QShortcut(QKeySequence("Ctrl+Return"), self).activated.connect(lambda: self._on_generate_clicked(preview_mode=False))
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(self._open_storyboard_editor)
+        QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(lambda: self._batch_panel.add_current_project())
+        QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(self.show_settings)
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -530,6 +549,11 @@ class MainWindow(QMainWindow):
         self._recent_combo.addItem("— Select recent project —", "")
         header_row.addWidget(self._recent_combo)
 
+        self._brand_btn = QPushButton("🎨  Brand Kit")
+        self._brand_btn.setToolTip("Configure creator watermark handle and custom brand palette")
+        self._brand_btn.clicked.connect(self._open_brand_kit)
+        header_row.addWidget(self._brand_btn)
+
         self._settings_btn = QPushButton("⚙️  Settings")
         header_row.addWidget(self._settings_btn)
 
@@ -554,12 +578,17 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Horizontal)
         splitter.setHandleWidth(5)
 
-        # Left Panel (Scrollable Creation Controls)
+        # Left Panel (Scrollable Creation Controls + Sticky Action Footer)
+        left_panel = QWidget()
+        left_panel.setMinimumWidth(380)
+        left_panel.setMaximumWidth(470)
+        lp_v = QVBoxLayout(left_panel)
+        lp_v.setContentsMargins(0, 0, 0, 0)
+        lp_v.setSpacing(8)
+
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        left_scroll.setMinimumWidth(370)
-        left_scroll.setMaximumWidth(460)
 
         left_card = QFrame()
         left_card.setObjectName("card")
@@ -751,31 +780,85 @@ class MainWindow(QMainWindow):
 
         lv.addStretch()
 
-        # Primary CTA Buttons
-        self._preview_render_btn = QPushButton("⚡  Fast Low-Res Preview")
+        left_scroll.setWidget(left_card)
+        lp_v.addWidget(left_scroll, stretch=1)
+
+        # Sticky Footer CTA Bar (always visible without scrolling!)
+        sticky_footer = QFrame()
+        sticky_footer.setObjectName("card")
+        sf_v = QVBoxLayout(sticky_footer)
+        sf_v.setContentsMargins(10, 8, 10, 10)
+        sf_v.setSpacing(6)
+
+        row_tools = QHBoxLayout()
+        row_tools.setSpacing(6)
+        self._preview_render_btn = QPushButton("⚡ Fast Preview")
         self._preview_render_btn.setObjectName("secondary")
-        lv.addWidget(self._preview_render_btn)
+        self._preview_render_btn.setToolTip("Render fast low-res preview MP4")
+        row_tools.addWidget(self._preview_render_btn, stretch=1)
+
+        self._storyboard_btn = QPushButton("🎞 Storyboard")
+        self._storyboard_btn.setObjectName("secondary")
+        self._storyboard_btn.setToolTip("Inspect and edit scenes before encoding (Ctrl+Shift+S)")
+        self._storyboard_btn.clicked.connect(self._open_storyboard_editor)
+        row_tools.addWidget(self._storyboard_btn, stretch=1)
+
+        self._queue_btn = QPushButton("➕ Queue")
+        self._queue_btn.setToolTip("Add current project to Batch Queue (Ctrl+B)")
+        self._queue_btn.clicked.connect(lambda: (self._batch_panel.add_current_project(), self._tabs.setCurrentIndex(4)))
+        row_tools.addWidget(self._queue_btn)
+        sf_v.addLayout(row_tools)
 
         self._generate_btn = QPushButton("🎬  Generate Video")
         self._generate_btn.setObjectName("primary")
-        lv.addWidget(self._generate_btn)
+        sf_v.addWidget(self._generate_btn)
 
-        left_scroll.setWidget(left_card)
-        splitter.addWidget(left_scroll)
+        lp_v.addWidget(sticky_footer)
+        splitter.addWidget(left_panel)
 
         # ---- Right Panel (Tabs) ----
         self._tabs = QTabWidget()
 
-        # Tab 1: Style cards
+        # Tab 1: Mode-aware Style View (Mode 1 cards vs Mode 2 CIS summary banner)
+        self._style_stack = QStackedWidget()
         self._style_selector = StyleSelector()
-        self._tabs.addTab(self._style_selector, "🎨  Animation Style")
+        self._style_stack.addWidget(self._style_selector)
 
-        # Tab 2: Voice selection
+        cis_info_page = QWidget()
+        cis_v = QVBoxLayout(cis_info_page)
+        cis_v.setAlignment(Qt.AlignCenter)
+        cis_v.setSpacing(14)
+        cis_card = QFrame()
+        cis_card.setObjectName("card")
+        cis_card.setMaximumWidth(560)
+        cc_v = QVBoxLayout(cis_card)
+        cc_v.setContentsMargins(24, 24, 24, 24)
+        cc_v.setSpacing(10)
+        c_title = QLabel("✦ Cinematic Illustrated Stickman Mode Active")
+        c_title.setStyleSheet("color: #FB7185; font-size: 17px; font-weight: 800; background: transparent;")
+        cc_v.addWidget(c_title)
+        c_body = QLabel(
+            "In Mode 2 (Cinematic Illustrated), visual theme (Sketchbook Ink / Warm Editorial / Obsidian Neon), "
+            "multi-domain choreography, scene density, and local diffusion/vector rendering are configured directly inside "
+            "the Cinematic Illustrated panel on the left."
+        )
+        c_body.setWordWrap(True)
+        c_body.setStyleSheet("color: #CBD5E1; font-size: 13px; background: transparent;")
+        cc_v.addWidget(c_body)
+        back_m1_btn = QPushButton("🎬 Switch back to Moving Stickman Styles (S1–S15)")
+        back_m1_btn.clicked.connect(lambda: self._mode_moving_btn.click())
+        cc_v.addWidget(back_m1_btn)
+        cis_v.addWidget(cis_card)
+        self._style_stack.addWidget(cis_info_page)
+
+        self._tabs.addTab(self._style_stack, "🎨  Animation Style")
+
+        # Tab 2: Voice selection (escape & -> && for Qt mnemonic prevention)
         self._voice_panel = VoicePanel()
-        self._tabs.addTab(self._voice_panel, "🎙️  Voice & Speech")
+        self._tabs.addTab(self._voice_panel, "🎙️  Voice && Speech")
 
         # Tab 3: Audio & Captions
-        self._tabs.addTab(self._build_audio_captions_tab(), "🎵  Audio & Captions")
+        self._tabs.addTab(self._build_audio_captions_tab(), "🎵  Audio && Captions")
 
         # Tab 4: Preview & Export
         preview_tab = QWidget()
@@ -794,7 +877,32 @@ class MainWindow(QMainWindow):
         self._regen_btn.setEnabled(False)
         regen_row.addWidget(self._regen_btn)
         pt_v.addLayout(regen_row)
-        self._tabs.addTab(preview_tab, "▶  Preview & Export")
+        self._tabs.addTab(preview_tab, "▶  Preview && Export")
+
+        # Tab 5: Offline Batch Queue
+        from engine.cis_pipeline import CISPipeline
+        self._batch_panel = BatchQueuePanel(
+            queue_path=self.config.get_batch_queue_path(),
+            pipeline_factory=lambda is_cis: (
+                CISPipeline(
+                    llm_manager=self.llm,
+                    tts_manager=self.tts,
+                    output_dir=self.config.get_output_dir(),
+                    temp_dir=self.config.get_temp_dir(),
+                )
+                if is_cis
+                else self.pipeline
+            ),
+            collect_params_fn=lambda: (
+                self._cis_mode_active,
+                (
+                    {**self._collect_params(preview_mode=False), **self._cis_mode_panel.get_cis_settings(), "style": "cis_illustrated"}
+                    if self._cis_mode_active
+                    else self._collect_params(preview_mode=False)
+                ),
+            ),
+        )
+        self._tabs.addTab(self._batch_panel, "📦  Batch Queue")
 
         splitter.addWidget(self._tabs)
         splitter.setSizes([400, 800])
@@ -996,10 +1104,12 @@ class MainWindow(QMainWindow):
         """Toggle between Moving Stickman and CIS generation modes."""
         self._cis_mode_active = cis_active
         self._cis_mode_panel.setVisible(cis_active)
+        if hasattr(self, "_style_stack"):
+            self._style_stack.setCurrentIndex(1 if cis_active else 0)
         if cis_active:
             self._generate_btn.setText("✦  Generate Illustrated Video")
             self._status_bar.showMessage(
-                "✦ Cinematic Illustrated mode — illustrated storybook scenes with Ken Burns animation"
+                "✦ Cinematic Illustrated mode — multi-sprite choreography with native Python & FFmpeg rendering"
             )
         else:
             self._generate_btn.setText("🎬  Generate Video")
@@ -1134,38 +1244,41 @@ class MainWindow(QMainWindow):
             )
 
     def _on_preview_voice(self, voice_id: str, preview_text: str) -> None:
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            return
         vs = self._voice_panel.get_voice_settings()
-        wav_path = self.tts.preview_voice(
-            voice_id=voice_id,
-            text=preview_text,
-            speed=vs.get("speed", 1.0),
-            pitch=vs.get("pitch", 0.0),
+        spd = vs.get("speed", 1.0)
+        pit = vs.get("pitch", 0.0)
+        self._status_bar.showMessage("🎙 Synthesizing voice preview…")
+        self._preview_worker = ScriptWorkerThread(
+            lambda: self.tts.preview_voice(voice_id=voice_id, text=preview_text, speed=spd, pitch=pit) or ""
         )
+        self._preview_worker.finished_text.connect(lambda wav: self._on_preview_audio_ready(wav, "voice"))
+        self._preview_worker.start()
+
+    def _on_preview_turn(self, speaker_idx: int, text: str) -> None:
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            return
+        cfg = self._voice_panel.get_speaker_voice_settings(speaker_idx)
+        vid, spd, pit = cfg["voice_id"], cfg["speed"], cfg["pitch"]
+        spk_name = cfg.get("name", "Speaker")
+        self._status_bar.showMessage(f"🎙 Synthesizing preview for {spk_name}…")
+        self._preview_worker = ScriptWorkerThread(
+            lambda: self.tts.preview_voice(voice_id=vid, text=text, speed=spd, pitch=pit) or ""
+        )
+        self._preview_worker.finished_text.connect(lambda wav: self._on_preview_audio_ready(wav, spk_name))
+        self._preview_worker.start()
+
+    def _on_preview_audio_ready(self, wav_path: str, label: str) -> None:
         if wav_path and os.path.exists(wav_path):
+            self._status_bar.showMessage(f"▶ Playing preview ({label})")
             try:
                 import winsound
                 winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
             except Exception as exc:
                 logger.warning("Could not play preview audio: %s", exc)
         else:
-            QMessageBox.warning(self, "Preview Failed", "Could not synthesize voice preview.")
-
-    def _on_preview_turn(self, speaker_idx: int, text: str) -> None:
-        cfg = self._voice_panel.get_speaker_voice_settings(speaker_idx)
-        wav_path = self.tts.preview_voice(
-            voice_id=cfg["voice_id"],
-            text=text,
-            speed=cfg["speed"],
-            pitch=cfg["pitch"],
-        )
-        if wav_path and os.path.exists(wav_path):
-            try:
-                import winsound
-                winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-            except Exception as exc:
-                logger.warning("Could not play turn preview: %s", exc)
-        else:
-            QMessageBox.warning(self, "Preview Failed", f"Could not synthesize preview for {cfg.get('name', 'Speaker')}.")
+            QMessageBox.warning(self, "Preview Failed", f"Could not synthesize voice preview for {label}.")
 
     # ------------------------------------------------------------------
     # Script AI Helpers
@@ -1315,7 +1428,9 @@ class MainWindow(QMainWindow):
         )
         if not is_dial and script_txt:
             from tts.tts_manager import TTSManager
-            detected_turns = TTSManager.parse_dialogue_script(None, script_txt) if hasattr(TTSManager, "parse_dialogue_script") else []
+            n1 = str((vs.get("speaker1") or {}).get("name", "Alex"))
+            n2 = str((vs.get("speaker2") or {}).get("name", "Maya"))
+            detected_turns = TTSManager.parse_dialogue_script(script_txt, name1=n1, name2=n2) if hasattr(TTSManager, "parse_dialogue_script") else []
             if len(detected_turns) >= 2:
                 is_dial = True
         if self._mode_auto.isChecked():
@@ -1367,6 +1482,16 @@ class MainWindow(QMainWindow):
             "caption_font_size": self._cap_size_spin.value(),
             "caption_position": self._cap_pos_combo.currentData() or "auto",
             "caption_highlight_color": self._highlight_color,
+            "llm_temperature": float(self.config.get("llm_temperature", 0.7)),
+            "max_render_ram_gb": int(self.config.get("max_render_ram_gb", 3)),
+            "frame_batch_size": int(self.config.get("frame_batch_size", 48)),
+            "enable_editor_badge": bool(self.config.get("enable_editor_badge", False)),
+            "auto_export_srt": bool(self.config.get("auto_export_srt", True)),
+            "brand_handle": str(self.config.get("brand_handle", "")),
+            "brand_watermark_enabled": bool(self.config.get("brand_watermark_enabled", False)),
+            "brand_watermark_opacity": float(self.config.get("brand_watermark_opacity", 0.65)),
+            "brand_primary_color": str(self.config.get("brand_primary_color", "#7C3AED")),
+            "brand_accent_color": str(self.config.get("brand_accent_color", "#F59E0B")),
         }
 
     def _on_generate_clicked(self, preview_mode: bool = False) -> None:
@@ -1386,21 +1511,123 @@ class MainWindow(QMainWindow):
             if resp == QMessageBox.Cancel:
                 return
             if resp == QMessageBox.Yes:
-                shortened = self.planner.shorten_script(
-                    self._script_edit.toPlainText().strip(),
-                    self._get_selected_duration(),
-                    topic=self._topic_edit.text().strip(),
-                    style=self._style_selector.get_selected_style(),
+                raw_script = self._script_edit.toPlainText().strip()
+                dur = self._get_selected_duration()
+                top = self._topic_edit.text().strip()
+                sty = self._style_selector.get_selected_style()
+                self._generate_btn.setEnabled(False)
+                self._preview_render_btn.setEnabled(False)
+                self._status_bar.showMessage("✂ Condensing script before rendering…")
+                self._script_thread = ScriptWorkerThread(
+                    lambda: self.planner.shorten_script(raw_script, dur, topic=top, style=sty)
                 )
-                self._script_edit.setPlainText(shortened)
+                self._script_thread.finished_text.connect(
+                    lambda txt: self._finish_shorten_then_generate(txt, preview_mode)
+                )
+                self._script_thread.start()
+                return
 
+        self._launch_generation(preview_mode)
+
+    def _finish_shorten_then_generate(self, shortened: str, preview_mode: bool) -> None:
+        self._generate_btn.setEnabled(True)
+        self._preview_render_btn.setEnabled(True)
+        if shortened:
+            self._script_edit.setPlainText(shortened)
+        self._launch_generation(preview_mode)
+
+    def _launch_generation(self, preview_mode: bool, preplanned_scenes: Optional[list[dict]] = None) -> None:
         params = self._collect_params(preview_mode=preview_mode)
+        if preplanned_scenes:
+            params["preplanned_scenes"] = preplanned_scenes
         self._last_params = params
         self._save_settings()
         if self._cis_mode_active:
             self._start_cis_generation(params)
         else:
             self._start_generation(params)
+
+    def _open_brand_kit(self) -> None:
+        dlg = BrandKitDialog(self.config.get_all(), self)
+        if dlg.exec():
+            self.config.update(dlg.get_brand_kit())
+            handle = self.config.get("brand_handle", "")
+            self._status_bar.showMessage(f"🎨 Brand Kit updated ({handle or 'No watermark handle'})")
+
+    def _open_storyboard_editor(self) -> None:
+        valid, err = self._validate_inputs()
+        if not valid:
+            QMessageBox.warning(self, "Missing Input", err)
+            return
+        params = self._collect_params(preview_mode=False)
+        self._storyboard_btn.setEnabled(False)
+        self._status_bar.showMessage("🎞 Generating interactive storyboard preview…")
+
+        cis_active = self._cis_mode_active
+        cis_cfg = self._cis_mode_panel.get_cis_settings()
+
+        class _PlanWorker(QThread):
+            planned = Signal(object, str)
+
+            def __init__(self, planner_inst, p, is_cis, c_cfg) -> None:
+                super().__init__()
+                self._planner = planner_inst
+                self._p = p
+                self._is_cis = is_cis
+                self._c_cfg = c_cfg
+
+            def run(self) -> None:
+                try:
+                    script_txt = self._p["script"]
+                    if not script_txt:
+                        script_txt = self._planner.generate_script(
+                            topic=self._p["topic"],
+                            duration=self._p["duration"],
+                            style=self._p["style"],
+                        )
+                    if self._is_cis:
+                        from engine.cis_storyboard_planner import CISStoryboardPlanner
+                        cis_p = CISStoryboardPlanner(llm_manager=self._planner.llm)
+                        scenes_out = cis_p.plan(
+                            script=script_txt,
+                            topic=self._p["topic"],
+                            accent_color=None if self._c_cfg.get("cis_accent_color") == "auto" else self._c_cfg.get("cis_accent_color"),
+                            scene_density=str(self._c_cfg.get("cis_scene_density", "balanced")),
+                            visual_style=str(self._c_cfg.get("cis_visual_style", "auto")),
+                        )
+                    else:
+                        scenes_out = self._planner.plan_scenes(
+                            script=script_txt,
+                            topic=self._p["topic"],
+                            duration=self._p["duration"],
+                            style=self._p["style"],
+                            format=self._p["format"],
+                        )
+                    self.planned.emit(scenes_out, script_txt)
+                except Exception:
+                    self.planned.emit([], "")
+
+        worker = _PlanWorker(self.planner, params, cis_active, cis_cfg)
+        self._storyboard_worker = worker
+        worker.planned.connect(lambda scs, scr: self._on_storyboard_ready(scs, scr, params))
+        worker.start()
+
+    def _on_storyboard_ready(self, scenes: list[dict], resolved_script: str, params: dict) -> None:
+        self._storyboard_btn.setEnabled(True)
+        if resolved_script and not self._script_edit.toPlainText().strip():
+            self._script_edit.setPlainText(resolved_script)
+        if not scenes:
+            QMessageBox.warning(self, "Storyboard Failed", "Could not generate storyboard scenes.")
+            return
+        dlg = StoryboardDialog(
+            scenes=scenes,
+            style_id=params.get("style", "s1_rsa_whiteboard"),
+            style_variant=params.get("style_variant") or None,
+            parent=self,
+        )
+        if dlg.exec():
+            edited = dlg.get_edited_scenes()
+            self._launch_generation(preview_mode=False, preplanned_scenes=edited)
 
     def _on_regenerate_clicked(self) -> None:
         if self._last_params:
@@ -1536,8 +1763,8 @@ class MainWindow(QMainWindow):
                 "output_path": output_path,
             }
             fname = self._projects_dir / f"project_{stamp}.json"
-            with open(fname, "w", encoding="utf-8") as fh:
-                json.dump(proj, fh, indent=2)
+            atomic_write_json(fname, proj)
+            self.config.add_recent_project(str(fname))
             self._refresh_recent_projects()
         except Exception as exc:
             logger.debug("Could not save project record: %s", exc)
@@ -1547,6 +1774,9 @@ class MainWindow(QMainWindow):
         self._recent_combo.clear()
         self._recent_combo.addItem("— Select recent project —", "")
         files = sorted(self._projects_dir.glob("project_*.json"), reverse=True)[:12]
+        legacy_dir = Path("projects")
+        if legacy_dir.is_dir():
+            files = sorted(list(files) + list(legacy_dir.glob("project_*.json")), key=lambda p: p.name, reverse=True)[:12]
         for f in files:
             try:
                 with open(f, "r", encoding="utf-8") as fh:
@@ -1584,7 +1814,7 @@ class MainWindow(QMainWindow):
             logger.warning("Failed to load recent project: %s", exc)
 
     def show_settings(self) -> None:
-        dlg = SettingsDialog(self, llm_manager=self.llm, tts_manager=self.tts)
+        dlg = SettingsDialog(self, llm_manager=self.llm, tts_manager=self.tts, config_manager=self.config)
         dlg.voices_updated.connect(self._populate_voices)
         dlg.load_settings(self.config.get_all())
         if dlg.exec():
@@ -1604,6 +1834,8 @@ class MainWindow(QMainWindow):
             else:
                 self.llm.default_model = updates.get("llm_model")
             self.llm.context_window = int(updates.get("llm_context_window", 2048))
+            self.llm.default_temperature = float(updates.get("llm_temperature", 0.7))
+            self.pipeline._encoder.use_hardware = bool(updates.get("use_hardware_encoding", True))
             if updates.get("output_dir"):
                 self.pipeline.output_dir = Path(self.config.get_output_dir())
             self._check_ollama_status()
@@ -1670,10 +1902,27 @@ class MainWindow(QMainWindow):
         vs_pitch = int(self.config.get("default_pitch", 0))
         vs_vol = int(self.config.get("default_tts_volume", 100))
         vs_auto = bool(self.config.get("default_auto_speed", True))
-        self._voice_panel.set_voice_settings(vs_speed, vs_pitch, vs_vol, auto_speed=vs_auto)
+        vs_dial = bool(self.config.get("dialogue_mode", False))
+        n1_saved = str(self.config.get("speaker1", "Alex") or "Alex")
+        n2_saved = str(self.config.get("speaker2", "Maya") or "Maya")
+        addr_saved = bool(self.config.get("address_by_name", True))
+        acoust_saved = bool(self.config.get("acoustic_mastering", True))
+        self._voice_panel.set_voice_settings(
+            vs_speed, vs_pitch, vs_vol,
+            auto_speed=vs_auto,
+            dialogue_mode=vs_dial,
+            speaker1_name=n1_saved,
+            speaker2_name=n2_saved,
+            address_by_name=addr_saved,
+            acoustic_mastering=acoust_saved,
+        )
+        self._script_edit.set_dialogue_mode(vs_dial)
+        self._script_edit.set_speaker_names(n1_saved, n2_saved)
         self._cis_mode_panel.set_cis_settings({
             "cis_accent_color": self.config.get("cis_accent_color", "auto"),
             "cis_visual_style": self.config.get("cis_visual_style", "auto"),
+            "cis_scene_density": self.config.get("cis_scene_density", "balanced"),
+            "cis_illustration_mode": "lcm" if self.config.get("default_bg_engine") == "lcm" else self.config.get("cis_illustration_mode", "pil"),
             "cis_auto_speed": vs_auto,
             "cis_enable_cta": bool(self.config.get("cis_enable_cta", False)),
             "cis_cta_text": self.config.get("cis_cta_text", "Follow this page"),
@@ -1753,8 +2002,15 @@ class MainWindow(QMainWindow):
             "default_speed": vs.get("speed", 1.0),
             "default_auto_speed": bool(vs.get("auto_speed", False)),
             "default_pitch": vs.get("pitch", 0),
+            "dialogue_mode": bool(vs.get("dialogue_mode", False)),
+            "speaker1": (vs.get("speaker1") or {}).get("name", "Alex"),
+            "speaker2": (vs.get("speaker2") or {}).get("name", "Maya"),
+            "address_by_name": bool(vs.get("address_by_name", True)),
+            "acoustic_mastering": bool(vs.get("acoustic_mastering", True)),
             "cis_accent_color": self._cis_mode_panel.get_cis_settings().get("cis_accent_color", "auto"),
             "cis_visual_style": self._cis_mode_panel.get_cis_settings().get("cis_visual_style", "auto"),
+            "cis_scene_density": self._cis_mode_panel.get_cis_settings().get("cis_scene_density", "balanced"),
+            "cis_illustration_mode": self._cis_mode_panel.get_cis_settings().get("cis_illustration_mode", "pil"),
             "cis_enable_cta": bool(self._cis_mode_panel.get_cis_settings().get("cis_enable_cta", False)),
             "cis_cta_text": self._cis_mode_panel.get_cis_settings().get("cis_cta_text", "Follow this page"),
             "cis_cta_audio_text": self._cis_mode_panel.get_cis_settings().get("cis_cta_audio_text", ""),
@@ -1781,12 +2037,24 @@ class MainWindow(QMainWindow):
             "window_y": self.y(),
         })
 
-    def closeEvent(self, event) -> None:  # type: ignore[override]
-        self._preview_player.stop()
+    def cleanup_workers(self) -> None:
+        """Stop timers and wait gracefully for all background worker threads before exit."""
+        if hasattr(self, "_status_timer"):
+            self._status_timer.stop()
+        if hasattr(self, "_script_len_timer"):
+            self._script_len_timer.stop()
+        if hasattr(self, "_preview_player"):
+            self._preview_player.stop()
+        if hasattr(self, "_batch_panel"):
+            self._batch_panel.stop_worker()
         if hasattr(self, "_style_selector") and hasattr(self._style_selector, "stop_worker"):
             self._style_selector.stop_worker()
         if self._status_worker and self._status_worker.isRunning():
             self._status_worker.wait(1000)
+        if self._preview_worker and self._preview_worker.isRunning():
+            self._preview_worker.wait(1000)
+        if self._storyboard_worker and self._storyboard_worker.isRunning():
+            self._storyboard_worker.wait(1000)
         if self._gen_thread and self._gen_thread.isRunning():
             self.pipeline.cancel()
             if getattr(self, "_active_cis_pipeline", None):
@@ -1794,5 +2062,8 @@ class MainWindow(QMainWindow):
             self._gen_thread.wait(3000)
         if self._script_thread and self._script_thread.isRunning():
             self._script_thread.wait(1500)
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        self.cleanup_workers()
         self._save_settings()
         super().closeEvent(event)

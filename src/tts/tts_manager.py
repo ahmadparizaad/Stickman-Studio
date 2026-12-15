@@ -9,6 +9,7 @@ installed models/engines.
 from __future__ import annotations
 
 import array
+import base64
 import importlib.util
 import json
 import logging
@@ -20,7 +21,9 @@ import tempfile
 import uuid
 import wave
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+
+from utils.security_utils import strip_speaker_prefix, verify_downloaded_file
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +33,10 @@ logger = logging.getLogger(__name__)
 
 KOKORO_VOICE_CATALOG: list[dict] = [
     # ── Hyper-Realistic Human Blend Profiles (Atharv Hatwar) ────────────
-    {"id": "blend:female_warm", "name": "Maya (Female, Warm Empathy Blend)", "gender": "female", "personality": "natural", "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Human Blend", "Warmth & Breath", "Dialogue"]},
-    {"id": "blend:male_introspective", "name": "Alex (Male, Introspective Deep Blend)", "gender": "male", "personality": "deep", "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Human Blend", "Chest Resonance", "Dialogue"]},
-    {"id": "blend:female_calm", "name": "Sarah (Female, Soft & Intimate Blend)", "gender": "female", "personality": "calm", "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Human Blend", "Soft Calm", "Kokoro"]},
-    {"id": "blend:male_story", "name": "David (Male, Dark Psychology & Gravitas)", "gender": "male", "personality": "deep", "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Human Blend", "Dark Psychology", "Gravitas"]},
+    {"id": "blend:female_warm", "name": "Maya (Female, Warm Empathy Blend)", "gender": "female", "personality": "natural", "language": "en", "lang_code": "en-us", "backend": "kokoro", "blend": [("af_heart", 0.70), ("af_sarah", 0.30)], "tags": ["US English", "Human Blend", "Warmth & Breath", "Dialogue"]},
+    {"id": "blend:male_introspective", "name": "Alex (Male, Introspective Deep Blend)", "gender": "male", "personality": "deep", "language": "en", "lang_code": "en-us", "backend": "kokoro", "blend": [("am_michael", 0.75), ("am_adam", 0.25)], "tags": ["US English", "Human Blend", "Chest Resonance", "Dialogue"]},
+    {"id": "blend:female_calm", "name": "Sarah (Female, Soft & Intimate Blend)", "gender": "female", "personality": "calm", "language": "en", "lang_code": "en-us", "backend": "kokoro", "blend": [("af_bella", 0.65), ("af_nicole", 0.35)], "tags": ["US English", "Human Blend", "Soft Calm", "Kokoro"]},
+    {"id": "blend:male_story", "name": "David (Male, Dark Psychology & Gravitas)", "gender": "male", "personality": "deep", "language": "en", "lang_code": "en-us", "backend": "kokoro", "blend": [("am_fenrir", 0.70), ("am_onyx", 0.30)], "tags": ["US English", "Human Blend", "Dark Psychology", "Gravitas"]},
     # ── American English Female (11) ─────────────────────────────────────
     {"id": "af_heart",    "name": "Heart (Female, Natural)",       "gender": "female", "personality": "natural",   "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Natural", "Kokoro"]},
     {"id": "af_bella",    "name": "Bella (Female, Calm)",          "gender": "female", "personality": "calm",      "language": "en", "lang_code": "en-us", "backend": "kokoro", "tags": ["US English", "Calm", "Kokoro"]},
@@ -364,29 +367,41 @@ foreach ($v in $s.GetInstalledVoices()) {
         target_dir = Path(self.models_dir) / "kokoro"
         target_dir.mkdir(parents=True, exist_ok=True)
         files = [
-            ("kokoro-v1.0.int8.onnx", KOKORO_MODEL_URLS["model"]),
-            ("voices-v1.0.bin", KOKORO_MODEL_URLS["voices"]),
+            ("kokoro-v1.0.int8.onnx", KOKORO_MODEL_URLS["model"], 50_000_000),
+            ("voices-v1.0.bin", KOKORO_MODEL_URLS["voices"], 1_000_000),
         ]
         try:
-            for fname, url in files:
+            for fname, url, min_bytes in files:
                 dest = target_dir / fname
-                if dest.exists() and dest.stat().st_size > 100_000:
-                    continue
+                if dest.exists():
+                    ok_existing, _ = verify_downloaded_file(dest, min_bytes=min_bytes)
+                    if ok_existing:
+                        continue
+                    logger.warning("Existing Kokoro file failed integrity check, re-downloading: %s", dest)
                 if progress_callback:
                     progress_callback(f"Downloading {fname}...", 0)
-                with requests.get(url, stream=True, timeout=120) as resp:
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("content-length", 0))
-                    done = 0
-                    tmp = dest.with_suffix(".part")
-                    with open(tmp, "wb") as out:
-                        for chunk in resp.iter_content(chunk_size=65536):
-                            if chunk:
-                                out.write(chunk)
-                                done += len(chunk)
-                                if progress_callback and total > 0:
-                                    progress_callback(f"Downloading {fname}...", int(done * 100 / total))
+                tmp = dest.with_suffix(".part")
+                try:
+                    with requests.get(url, stream=True, timeout=120) as resp:
+                        resp.raise_for_status()
+                        total = int(resp.headers.get("content-length", 0))
+                        done = 0
+                        with open(tmp, "wb") as out:
+                            for chunk in resp.iter_content(chunk_size=65536):
+                                if chunk:
+                                    out.write(chunk)
+                                    done += len(chunk)
+                                    if progress_callback and total > 0:
+                                        progress_callback(f"Downloading {fname}...", int(done * 100 / total))
+                    ok_dl, reason = verify_downloaded_file(tmp, min_bytes=min_bytes)
+                    if not ok_dl:
+                        logger.error("Integrity check failed for %s: %s", fname, reason)
+                        tmp.unlink(missing_ok=True)
+                        return False
                     tmp.replace(dest)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
             return self.is_kokoro_available()
         except Exception as exc:
             logger.error("Kokoro model download failed: %s", exc)
@@ -764,35 +779,53 @@ foreach ($v in $s.GetInstalledVoices()) {
         pitch: float = 0.0,
         sapi_voice_name: Optional[str] = None,
     ) -> bool:
-        """Offline Windows SAPI SpeechSynthesizer via PowerShell."""
+        """Offline Windows SAPI SpeechSynthesizer via fixed EncodedCommand and env/temp-file inputs."""
+        payload_path: Optional[str] = None
         try:
             import html as _html
-            safe_text = _html.escape(text.replace("\n", " ").replace("\r", " "))
             rate = max(-10, min(10, int((speed - 1.0) * 5)))
-            out_escaped = output_path.replace("'", "''")
-            voice_line = f'$synth.SelectVoice("{sapi_voice_name}")' if sapi_voice_name else ""
+            cleaned = str(text).replace("\r", " ").replace("\n", " ")
 
+            fd, payload_path = tempfile.mkstemp(prefix="sapi_txt_", suffix=".txt")
             if abs(pitch) >= 0.5:
                 pitch_str = f"{int(pitch):+d}st"
-                ssml = f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><prosody pitch="{pitch_str}">{safe_text}</prosody></speak>'
-                speak_cmd = f'$synth.SpeakSsml(@"\n{ssml}\n"@)'
+                safe_text = _html.escape(cleaned)
+                content = (
+                    '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
+                    f'xml:lang="en-US"><prosody pitch="{pitch_str}">{safe_text}</prosody></speak>'
+                )
+                mode = "ssml"
             else:
-                plain = text.replace('"', "'").replace("`", "'").replace("$", "").replace("\n", " ")
-                speak_cmd = f'$synth.Speak("{plain}")'
+                content = cleaned
+                mode = "plain"
 
-            ps_script = f"""
-Add-Type -AssemblyName System.Speech
-$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-{voice_line}
-$synth.SetOutputToWaveFile('{out_escaped}')
-$synth.Rate = {rate}
-{speak_cmd}
-$synth.Dispose()
-"""
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+
+            # Fixed PowerShell snippet receives all dynamic inputs strictly via env vars (zero injection).
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech\n"
+                "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer\n"
+                "if ($env:SS_VOICE) { $synth.SelectVoice($env:SS_VOICE) }\n"
+                "$synth.SetOutputToWaveFile($env:SS_OUT)\n"
+                "$synth.Rate = [int]$env:SS_RATE\n"
+                "$body = [System.IO.File]::ReadAllText($env:SS_TEXT, [System.Text.Encoding]::UTF8)\n"
+                "if ($env:SS_MODE -eq 'ssml') { $synth.SpeakSsml($body) } else { $synth.Speak($body) }\n"
+                "$synth.Dispose()\n"
+            )
+            encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+            child_env = dict(os.environ)
+            child_env["SS_OUT"] = os.path.abspath(output_path)
+            child_env["SS_TEXT"] = os.path.abspath(payload_path)
+            child_env["SS_VOICE"] = str(sapi_voice_name or "")
+            child_env["SS_RATE"] = str(rate)
+            child_env["SS_MODE"] = mode
+
             result = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                 capture_output=True,
                 timeout=120,
+                env=child_env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
 
@@ -805,6 +838,12 @@ $synth.Dispose()
         except Exception as exc:
             logger.error("SAPI fallback exception: %s", exc, exc_info=True)
             return False
+        finally:
+            if payload_path and os.path.exists(payload_path):
+                try:
+                    os.unlink(payload_path)
+                except OSError:
+                    pass
 
     def _apply_pitch_shift(self, input_wav: str, output_wav: str, semitones: float) -> bool:
         """Apply pitch shift in semitones via FFmpeg while preserving tempo."""
@@ -967,7 +1006,6 @@ $synth.Dispose()
                 pass
         return False
 
-    @staticmethod
     @staticmethod
     def parse_dialogue_script(
         text: str,
@@ -1155,13 +1193,7 @@ $synth.Dispose()
                 spd = float(cfg.get("speed", 1.0))
                 pit = float(cfg.get("pitch", 0.0))
 
-                clean_line = re.sub(
-                    rf"^(?:\*\*)?(?:\[)?(?:{re.escape(name1)}|{re.escape(name2)}|speaker\s*1|speaker\s*2|voice\s*1|voice\s*2|male\s*voice|female\s*voice|male|female)(?:\])?(?:\*\*)?\s*[:\-–—]\s*",
-                    "",
-                    str(turn["text"]).strip(),
-                    flags=re.IGNORECASE,
-                ).strip()
-                clean_line = re.sub(r"[*_]+", "", clean_line).strip()
+                clean_line = strip_speaker_prefix(turn["text"], name1=name1, name2=name2)
                 if not clean_line:
                     continue
 
@@ -1176,12 +1208,13 @@ $synth.Dispose()
 
                 turn_dur = self.get_audio_duration(turn_wav) if (ok and os.path.exists(turn_wav)) else self.estimate_duration(clean_line, spd)
 
-                # Read raw PCM from turn_wav
+                # Normalize sample rate, channel count, and bit depth before raw PCM concatenation
                 if ok and os.path.exists(turn_wav):
-                    with wave.open(turn_wav, "rb") as wf:
-                        chunk_rate = wf.getframerate()
-                        chunk_frames = wf.readframes(wf.getnframes())
+                    chunk_frames = self._read_normalized_pcm16(turn_wav, target_sr=sr)
+                    if chunk_frames:
                         combined_pcm_chunks.append(chunk_frames)
+                    else:
+                        combined_pcm_chunks.append(b"\x00" * (int(turn_dur * sr) * 2))
                 else:
                     silent_len = int(turn_dur * sr) * 2
                     combined_pcm_chunks.append(b"\x00" * silent_len)
@@ -1238,6 +1271,81 @@ $synth.Dispose()
             }
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+
+    @staticmethod
+    def _read_normalized_pcm16(wav_path: str, target_sr: int = 24000) -> bytes:
+        """Read a WAV file and resample/downmix it cleanly to 16-bit mono PCM at *target_sr*."""
+        try:
+            with wave.open(wav_path, "rb") as wf:
+                src_sr = wf.getframerate() or target_sr
+                n_ch = wf.getnchannels() or 1
+                sw = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+        except Exception:
+            return b""
+
+        if not raw or sw != 2:
+            return b""
+        if src_sr == target_sr and n_ch == 1:
+            return raw
+
+        import numpy as np
+        usable = len(raw) - (len(raw) % (2 * n_ch))
+        if usable <= 0:
+            return b""
+        samples = np.frombuffer(raw[:usable], dtype="<i2").astype(np.float32)
+        if n_ch > 1:
+            samples = samples.reshape(-1, n_ch).mean(axis=1)
+        if src_sr != target_sr and len(samples) > 1:
+            new_len = max(1, int(round(len(samples) * (target_sr / float(src_sr)))))
+            src_idx = np.linspace(0, len(samples) - 1, num=new_len, dtype=np.float32)
+            samples = np.interp(src_idx, np.arange(len(samples), dtype=np.float32), samples)
+        return np.clip(samples, -32768.0, 32767.0).astype("<i2").tobytes()
+
+    @staticmethod
+    def compute_speech_envelope(wav_path: str, fps: int = 24) -> list[float]:
+        """Return smoothed normalized [0..1] per-frame speech RMS envelope for lip-sync."""
+        if not wav_path or not os.path.exists(wav_path) or fps <= 0:
+            return []
+        try:
+            with wave.open(wav_path, "rb") as wf:
+                sr = wf.getframerate() or 24000
+                n_ch = wf.getnchannels() or 1
+                sw = wf.getsampwidth()
+                raw = wf.readframes(wf.getnframes())
+        except Exception:
+            return []
+
+        if not raw or sw != 2:
+            return []
+
+        import numpy as np
+        usable = len(raw) - (len(raw) % (2 * n_ch))
+        if usable <= 0:
+            return []
+        samples = np.frombuffer(raw[:usable], dtype="<i2").astype(np.float32) / 32768.0
+        if n_ch > 1:
+            samples = samples.reshape(-1, n_ch).mean(axis=1)
+
+        hop = max(1, int(round(sr / float(fps))))
+        total_frames = max(1, int(np.ceil(len(samples) / hop)))
+        raw_rms: list[float] = []
+        for idx in range(total_frames):
+            seg = samples[idx * hop:(idx + 1) * hop]
+            raw_rms.append(float(np.sqrt(np.mean(seg * seg))) if len(seg) > 0 else 0.0)
+
+        peak = max(raw_rms) if raw_rms else 0.0
+        norm = max(peak * 0.72, 0.04)
+        smoothed: list[float] = []
+        prev = 0.0
+        for val in raw_rms:
+            lvl = min(1.0, val / norm)
+            # Soft noise gate + natural attack/release smoothing
+            lvl = 0.0 if lvl < 0.08 else lvl
+            curr = prev * 0.35 + lvl * 0.65
+            smoothed.append(round(curr, 3))
+            prev = curr
+        return smoothed
 
 
 def compute_auto_voice_speed(

@@ -40,9 +40,9 @@ ACCENT_BLUE = "#1D70B8"
 ACCENT_GOLD = "#D97706"
 ACCENT_GREEN = "#2A9D8F"
 
-LOCAL_FONT_DIR = Path("assets/fonts")
-SKILL_FONT_DIR = Path(r"C:\Users\athar\.gemini\config\skills\directing-stickman-videos\assets\fonts")
-FONT_DIR = LOCAL_FONT_DIR if (LOCAL_FONT_DIR / "Caveat.ttf").exists() else SKILL_FONT_DIR
+LOCAL_FONT_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+WIN_FONT_DIR = Path("C:/Windows/Fonts")
+FONT_DIR = LOCAL_FONT_DIR if (LOCAL_FONT_DIR / "Caveat.ttf").exists() else WIN_FONT_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -1432,7 +1432,20 @@ def _choreo_tether_break(scene: dict, accent: str, out_dir: Path, prefix: str) -
     _save_sprite(sprites, "freedom", im_sun, out_dir, prefix)
 
     sprite_plan = [
-        {"sprite": "anchor", "anim": "tilt_pivot", "cx0": 230, "cy0": 1120, "w": 220, "from_f": 0.0, "to_f": 1.0, "angles": [0.0, -0.14, -0.05], "anchor": [0.5, 0.85]},
+        {
+            "sprite": "anchor",
+            "anim": "tilt_pivot",
+            "cx0": 230,
+            "cy0": 1120,
+            "w": 220,
+            "from_f": 0.0,
+            "to_f": 1.0,
+            "ang0": 0.0,
+            "ang_mid": -0.14,
+            "ang1": -0.05,
+            "angles": [0.0, -0.14, -0.05],
+            "anchor": [0.5, 0.85],
+        },
         {"sprite": "freedom", "anim": "pop_bounce", "cx0": 1030, "cy0": 950, "w": 240, "from_f": 0.32, "to_f": 1.0},
         {"sprite": "hero", "anim": "walk_to", "cx0": 480, "cy0": 1010, "cx1": 900, "cy1": 990, "w": 285, "from_f": 0.0, "to_f": 1.0, "hops": 4},
     ]

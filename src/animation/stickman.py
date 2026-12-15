@@ -876,7 +876,7 @@ def _seeded_jitter(seed_key: str, idx: int, amp: float) -> float:
 class StickmanRenderer:
     """2x Supersampled procedural stickman character engine backed by StylePacks."""
 
-    def __init__(self, style: str = "a1_classic_bw", variant: Optional[str] = None) -> None:
+    def __init__(self, style: str = "s1_rsa_whiteboard", variant: Optional[str] = None) -> None:
         self.style = style
         self.variant = variant
         self.pack, self.params = resolve_style_pack(style, variant)
@@ -1069,6 +1069,7 @@ class StickmanRenderer:
         outfit_override: Optional[str] = None,
         char_index: int = 0,
         gaze_target: Optional[tuple[float, float]] = None,
+        mouth_openness: Optional[float] = None,
     ) -> None:
         """
         Render character into a 2x-resolution tight sprite patch and composite cleanly
@@ -1108,10 +1109,20 @@ class StickmanRenderer:
             outfit_override=outfit_override,
             char_index=char_index,
             gaze_target=hi_gaze,
+            mouth_openness=mouth_openness,
         )
 
-        lo_img = hi_img.resize((spr_w, spr_h), Image.Resampling.BICUBIC)
-        base_img.alpha_composite(lo_img, (int(cx - pad_x), int(cy - pad_top)))
+        bbox = hi_img.getbbox()
+        if bbox is None:
+            return
+        bx0 = bbox[0] & ~1
+        by0 = bbox[1] & ~1
+        bx1 = min(spr_w * aa, (bbox[2] + 1) & ~1)
+        by1 = min(spr_h * aa, (bbox[3] + 1) & ~1)
+        cw = max(2, (bx1 - bx0) // aa)
+        ch = max(2, (by1 - by0) // aa)
+        lo_img = hi_img.crop((bx0, by0, bx1, by1)).resize((cw, ch), Image.Resampling.BILINEAR)
+        base_img.alpha_composite(lo_img, (int(cx - pad_x + bx0 // aa), int(cy - pad_top + by0 // aa)))
 
     # ------------------------------------------------------------------
     # Core Drawing Routine (Direct or 2x Supersampled)
@@ -1134,6 +1145,7 @@ class StickmanRenderer:
         outfit_override: Optional[str] = None,
         char_index: int = 0,
         gaze_target: Optional[tuple[float, float]] = None,
+        mouth_openness: Optional[float] = None,
     ) -> None:
         """Draw an expressive, style-tailored 2D character anchored at hip (cx, cy)."""
         p = self.params
@@ -1340,16 +1352,25 @@ class StickmanRenderer:
         # 7. Living Expressive Face
         emotion = emotion_override.upper() if emotion_override else self._pose_to_emotion(pose)
         is_blinking = (int(time_sec * 24) % 74) in (0, 1, 2)
-        talk_phase = int(time_sec * 11) % 3
-        mouth_open = speaking and (talk_phase != 0)
+        if speaking and mouth_openness is not None:
+            level = max(0.0, float(mouth_openness))
+            mouth_open = level >= 0.14
+            mouth_wide = level >= 0.52
+        else:
+            talk_phase = int(time_sec * 11) % 3
+            mouth_open = speaking and (talk_phase != 0)
+            mouth_wide = talk_phase == 2
         face_fg = acc if outfit == "noir_hoodie" else ("#0F172A" if outfit in ("survival_hoodie", "survival_hoodie_alt") else fg)
-        use_sclera = outfit in ("hide_tunic", "hide_tunic_alt", "samurai_kimono", "samurai_hakama", "presenter_suit") or (self.style == "b1_minimal_line_art" and emotion in ("SURPRISED", "ANGRY", "CONFUSED"))
+        use_sclera = (
+            outfit in ("hide_tunic", "hide_tunic_alt", "samurai_kimono", "samurai_hakama", "presenter_suit")
+            or (self.pack.id in ("s15_minimalist_accent", "s8_shonen_manga", "b1_minimal_line_art") and emotion in ("SURPRISED", "ANGRY", "CONFUSED"))
+        )
         is_female_char = (effective_acc == "ponytail" or outfit in ("feminine_silhouette", "skirt_dress") or char_index == 1)
         self.draw_expression(
             draw, int(hx), int(hy), emotion, scale * (1.06 if hr > 20 * scale else 1.0),
             fg_override=face_fg, head_fill=head_fill,
             blinking=is_blinking, mouth_open=mouth_open,
-            mouth_wide=(talk_phase == 2), facing=facing,
+            mouth_wide=mouth_wide, facing=facing,
             cheek_blush=bool(p.get("cheek_blush", False) or is_female_char),
             has_glasses=(outfit == "presenter_suit" or effective_acc in ("glasses_bowtie", "glasses")),
             has_mustache=(outfit == "historical_coat" and char_index == 1),
@@ -1485,7 +1506,7 @@ class StickmanRenderer:
         elif outfit in ("cozy_sweater", "cozy_coat", "vest_casual"):
             # Smooth slim cozy pullover / rounded torso (clean café storybook elegance)
             col = "#E08E45" if (outfit == "cozy_sweater" and char_index == 0) else ("#0D9488" if char_index > 0 else acc2)
-            if outfit == "cozy_sweater" and self.style == "a4_cozy_storytelling" and char_index == 0:
+            if outfit == "cozy_sweater" and self.pack.id in ("s7_ghibli_watercolor", "s13_cinematic_storyteller", "a4_cozy_storytelling") and char_index == 0:
                 col = "#FAF5EE"  # Soft cream knit pullover matching sunlit café hero!
             body_w = sh_w * 0.72
             draw.rounded_rectangle(
@@ -1700,13 +1721,13 @@ class StickmanRenderer:
             brim_x1 = hx - hr if dir_sign > 0 else hx - hr - 8 * scale
             brim_x2 = hx + hr + 8 * scale if dir_sign > 0 else hx + hr
             draw.line([(brim_x1, cap_bot), (brim_x2, cap_bot)], fill=fg, width=max(2, lw))
-        elif outfit == "minimalist" and self.style == "b1_minimal_line_art" and char_index == 0:
-            # Subtle 2-strand expressive cartoon hair flicks matching Minimal Line Art hero!
+        elif outfit == "minimalist" and self.pack.id in ("s15_minimalist_accent", "b1_minimal_line_art") and char_index == 0:
+            # Subtle 2-strand expressive cartoon hair flicks matching Minimal Accent hero!
             for dx, dy in ((-4, -hr * 1.25), (3, -hr * 1.32)):
                 draw.line([(hx, hy - hr * 0.88), (hx + dx * scale, hy + dy)], fill=fg, width=max(1, lw // 2))
 
-        # Flowing scarf on neck (subtle scarf for cozy indoor / b2, skip over minimal cafe look)
-        if accessory == "scarf" and outfit not in ("samurai_kimono", "samurai_hakama", "hide_tunic", "hide_tunic_alt") and self.style != "a4_cozy_storytelling":
+        # Flowing scarf on neck
+        if accessory == "scarf" and outfit not in ("samurai_kimono", "samurai_hakama", "hide_tunic", "hide_tunic_alt") and self.pack.id not in ("s7_ghibli_watercolor", "a4_cozy_storytelling"):
             sc_col = acc if char_index == 0 else acc2
             flutter = math.sin(time_sec * 4.5) * 3.0 * scale
             draw.rounded_rectangle([nk[0] - 9 * scale, nk[1] - 3 * scale, nk[0] + 9 * scale, nk[1] + 3.5 * scale], radius=max(2, int(2 * scale)), fill=sc_col, outline=fg, width=max(1, lw // 3))

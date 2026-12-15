@@ -169,7 +169,7 @@ class ScenePlanner:
         script: str,
         topic: str = "",
         duration: int = 30,
-        style: str = "a1_classic_bw",
+        style: str = "s1_rsa_whiteboard",
         format: str = "9:16",
     ) -> list[dict]:
         """Parse *script* into validated, non-repeating, StylePack-aligned scene dicts."""
@@ -230,7 +230,7 @@ class ScenePlanner:
         script: str,
         target_duration: int,
         topic: str = "",
-        style: str = "a1_classic_bw",
+        style: str = "s1_rsa_whiteboard",
     ) -> str:
         """Condense *script* to fit *target_duration* while preserving hook + climax + outro."""
         max_words = max(16, int(target_duration * _WORDS_PER_SECOND))
@@ -286,7 +286,7 @@ class ScenePlanner:
         self,
         script: str,
         topic: str = "",
-        style: str = "a1_classic_bw",
+        style: str = "s1_rsa_whiteboard",
         duration: int = 30,
         dialogue_mode: bool = False,
         name1: str = "Alex",
@@ -345,7 +345,7 @@ class ScenePlanner:
         self,
         topic: str,
         duration: int = 30,
-        style: str = "a1_classic_bw",
+        style: str = "s1_rsa_whiteboard",
         dialogue_mode: bool = False,
         name1: str = "Alex",
         name2: str = "Maya",
@@ -503,7 +503,7 @@ class ScenePlanner:
                 "Every small honest choice in the dark rewires who you become out in the daylight.",
                 "Before deciding today, ask what choice you would respect most even if no one ever knew.",
             ]
-        elif pack.id == "a3_prehistoric_cave" or any(k in low for k in ("cave", "stone age", "tribe", "ancestor", "instinct")):
+        elif pack.primary_outfit == "hide_tunic" or any(k in low for k in ("cave", "stone age", "tribe", "ancestor", "instinct")):
             opening = hook_line if is_question else f"Thousands of years ago, surviving {t_clean} meant one mistake could cost your tribe everything."
             beats = [
                 opening,
@@ -515,7 +515,7 @@ class ScenePlanner:
                 "Slow down, question that ancient alarm, and choose your next step with calm courage.",
                 "Master the instinct meant for survival, and you unlock freedom in modern life.",
             ]
-        elif pack.id == "b4_survival_thriller" or any(k in low for k in ("survive", "survival", "danger", "emergency", "seconds")):
+        elif pack.id in ("s2_cyberpunk_neon", "s9_retro_arcade", "s12_cinematic_noir") or any(k in low for k in ("survive", "survival", "danger", "emergency", "seconds")):
             opening = hook_line if is_question else f"Picture being trapped in {t_clean} with only sixty seconds left on the clock."
             beats = [
                 opening,
@@ -581,7 +581,7 @@ class ScenePlanner:
                 "Use technology to create something lasting instead of feeding an infinite scroll.",
                 "Start with one focused block today, and watch your sharpest ideas come back alive.",
             ]
-        elif pack.id == "a4_cozy_storytelling" or any(k in low for k in ("kindness", "friend", "life", "peace", "sleep", "slow", "happy", "love", "coffee")):
+        elif pack.id in ("s7_ghibli_watercolor", "s13_cinematic_storyteller") or any(k in low for k in ("kindness", "friend", "life", "peace", "sleep", "slow", "happy", "love", "coffee")):
             opening = hook_line if is_question else f"Sometimes the truest lesson about {t_clean} arrives in a quiet ordinary moment."
             beats = [
                 opening,
@@ -592,7 +592,7 @@ class ScenePlanner:
                 "True kindness and inner peace do not ask for grand speeches or heavy perfection.",
                 "Be present with the moment in front of you today, breathe deeper, and notice how light life feels.",
             ]
-        elif pack.id == "a5_historical_cartoon" or any(k in low for k in ("history", "empire", "king", "ancient", "rome", "century", "samurai", "castle", "warrior")):
+        elif pack.primary_outfit in ("cloak_hood", "historical_coat") or any(k in low for k in ("history", "empire", "king", "ancient", "rome", "century", "samurai", "castle", "warrior")):
             opening = hook_line if is_question else f"Centuries ago beneath towering castle walls, rulers thought {t_clean} could be solved by decree alone."
             beats = [
                 opening,
@@ -773,7 +773,7 @@ class ScenePlanner:
         script: str,
         duration: int,
         topic: str = "",
-        style_id: str = "a1_classic_bw",
+        style_id: str = "s1_rsa_whiteboard",
     ) -> list[dict]:
         pack, _sp = resolve_style_pack(style_id)
         beats = _split_into_visual_beats(script)

@@ -46,7 +46,7 @@ Write-Host "  Automated Windows Environment & One-Click Dependency Setup" -Foreg
 Write-Host "==============================================================================" -ForegroundColor DarkCyan
 Write-Host ""
 Write-Host "This installer will configure everything needed to run Stickman Studio:" -ForegroundColor Gray
-Write-Host "  1. Python 3.10+ and Pip package manager verification" -ForegroundColor Gray
+Write-Host "  1. Python 3.11+ and Pip package manager verification" -ForegroundColor Gray
 Write-Host "  2. Complete Python dependencies (PySide6, Pillow, requests, numpy, etc.)" -ForegroundColor Gray
 Write-Host "  3. FFmpeg & FFprobe multimedia engines (local binary + system PATH)" -ForegroundColor Gray
 Write-Host "  4. Kokoro-82M offline neural voice models (54 natural voices)" -ForegroundColor Gray
@@ -66,7 +66,7 @@ $pyCmd = $null
 
 # Check python in PATH
 try {
-    $res = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+    $res = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
     if ($LASTEXITCODE -eq 0 -and $res) {
         $pyCmd = "python"
         $pyVersion = $res.Trim()
@@ -76,7 +76,7 @@ try {
 # Check py launcher
 if (-not $pyCmd) {
     try {
-        $res = & py -3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+        $res = & py -3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'); exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
         if ($LASTEXITCODE -eq 0 -and $res) {
             $pyCmd = "py -3"
             $pyVersion = $res.Trim()
@@ -355,10 +355,11 @@ if ($ffmpegReady) {
 Write-StepBanner "4" "Setting up Kokoro-82M TTS and Offline Neural Voice Weights..."
 
 $localKokoro = Join-Path $RepoRoot "models\kokoro"
+$appDataModelsKokoro = Join-Path $env:LOCALAPPDATA "OfflineStickmanStudio\models\kokoro"
 $appDataKokoro = Join-Path $env:LOCALAPPDATA "OfflineStickmanStudio\voices\kokoro"
 $legacyKokoro = Join-Path $env:LOCALAPPDATA "StickmanStudio\voices\kokoro"
 
-$kokoroDirs = @($localKokoro, $appDataKokoro, $legacyKokoro)
+$kokoroDirs = @($localKokoro, $appDataModelsKokoro, $appDataKokoro, $legacyKokoro)
 foreach ($kd in $kokoroDirs) {
     if (-not (Test-Path $kd)) { New-Item -ItemType Directory -Path $kd -Force | Out-Null }
 }
@@ -399,7 +400,7 @@ if ($existingModelSource) {
     $localOnnx = Join-Path $localKokoro "kokoro-v1.0.int8.onnx"
     $localVoices = Join-Path $localKokoro "voices-v1.0.bin"
 
-    # Download ONNX (88 MB)
+    # Download ONNX (88 MB) & verify SHA-256
     Write-InfoMsg "Downloading kokoro-v1.0.int8.onnx (88 MB)..."
     if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
         & curl.exe -L --progress-bar $onnxUrl -o $localOnnx
@@ -407,8 +408,18 @@ if ($existingModelSource) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         (New-Object System.Net.WebClient).DownloadFile($onnxUrl, $localOnnx)
     }
+    $expectedOnnxHash = "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB"
+    if (Test-Path $localOnnx) {
+        $actualHash = (Get-FileHash -Path $localOnnx -Algorithm SHA256).Hash
+        if ($actualHash -ne $expectedOnnxHash) {
+            Write-WarningMsg "SHA-256 verification failed for kokoro-v1.0.int8.onnx ($actualHash). Removing corrupt download."
+            Remove-Item $localOnnx -Force -ErrorAction SilentlyContinue
+        } else {
+            Write-Success "Verified kokoro-v1.0.int8.onnx SHA-256 checksum."
+        }
+    }
 
-    # Download Voices binary (28 MB, 54 voices)
+    # Download Voices binary (28 MB, 54 voices) & verify SHA-256
     Write-InfoMsg "Downloading voices-v1.0.bin (28 MB, 54 natural voices)..."
     if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
         & curl.exe -L --progress-bar $voicesUrl -o $localVoices
@@ -416,9 +427,19 @@ if ($existingModelSource) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         (New-Object System.Net.WebClient).DownloadFile($voicesUrl, $localVoices)
     }
+    $expectedVoicesHash = "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D"
+    if (Test-Path $localVoices) {
+        $actualVoicesHash = (Get-FileHash -Path $localVoices -Algorithm SHA256).Hash
+        if ($actualVoicesHash -ne $expectedVoicesHash) {
+            Write-WarningMsg "SHA-256 verification failed for voices-v1.0.bin ($actualVoicesHash). Removing corrupt download."
+            Remove-Item $localVoices -Force -ErrorAction SilentlyContinue
+        } else {
+            Write-Success "Verified voices-v1.0.bin SHA-256 checksum."
+        }
+    }
 
     # Copy to AppData
-    foreach ($kd in @($appDataKokoro, $legacyKokoro)) {
+    foreach ($kd in @($appDataModelsKokoro, $appDataKokoro, $legacyKokoro)) {
         if (Test-Path $localOnnx) { Copy-Item $localOnnx (Join-Path $kd "kokoro-v1.0.int8.onnx") -Force }
         if (Test-Path $localVoices) { Copy-Item $localVoices (Join-Path $kd "voices-v1.0.bin") -Force }
     }
@@ -448,7 +469,7 @@ if ($kokoroVerified) {
 # ------------------------------------------------------------------------------
 # In-Process Neural Semantic Brain Model (~22.9 MB, Zero Ollama needed)
 # ------------------------------------------------------------------------------
-$semanticDir = Join-Path $RepoRoot "models\semantic"
+$semanticDir = Join-Path $env:LOCALAPPDATA "OfflineStickmanStudio\models\semantic"
 if (-not (Test-Path $semanticDir)) { New-Item -ItemType Directory -Path $semanticDir -Force | Out-Null }
 
 $localBrainModel = Join-Path $semanticDir "model_quantized.onnx"

@@ -57,12 +57,19 @@ $RECYCLE.BIN/
 .Spotlight-V100
 .Trashes
 
-# Agent & AI workspace internal metadata
+# Agent, Audit & Personal Development Artifacts
 .agents/
 skills-lock.json
 .gemini/
 brain/
 .system_generated/
+PROJECT_AUDIT/
+PROJECT_IMPLEMENTATION/
+audit_*.py
+baseline_backup.zip
+*.bak
+batch_queue.json
+brand_kits.json
 
 # Large model weights (keep repository lightweight)
 *.bin

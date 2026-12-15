@@ -34,29 +34,29 @@ from PySide6.QtWidgets import (
 from utils.system_info import get_system_summary
 
 DIALOG_STYLE = """
-QDialog { background: #1a1a2e; color: #e8e8e8; }
-QWidget { background: #1a1a2e; color: #e8e8e8; font-family: 'Segoe UI'; font-size: 12px; }
-QTabWidget::pane { border: 1px solid #0f3460; background: #16213e; border-radius: 6px; }
-QTabBar::tab { background: #0d1b2a; color: #888; padding: 8px 18px; }
-QTabBar::tab:selected { background: #16213e; color: #e8e8e8; border-bottom: 2px solid #e94560; }
-QGroupBox { border: 1px solid #0f3460; border-radius: 8px; margin-top: 12px; color: #4FC3F7; font-weight: bold; }
+QDialog { background: #0A0E17; color: #F1F5F9; }
+QWidget { background: #0A0E17; color: #F1F5F9; font-family: 'Segoe UI'; font-size: 12px; }
+QTabWidget::pane { border: 1px solid #1E2B45; background: #131824; border-radius: 8px; }
+QTabBar::tab { background: #0D1424; color: #94A3B8; padding: 8px 18px; border-top-left-radius: 6px; border-top-right-radius: 6px; }
+QTabBar::tab:selected { background: #131824; color: #F8FAFC; border-bottom: 2px solid #7C3AED; font-weight: bold; }
+QGroupBox { border: 1px solid #1E2B45; border-radius: 8px; margin-top: 12px; color: #38BDF8; font-weight: bold; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; }
-QPushButton { background: #0f3460; color: white; border: none; border-radius: 6px; padding: 7px 16px; }
-QPushButton:hover { background: #1a4a8a; }
-QPushButton:pressed { background: #0d2d50; }
-QPushButton:disabled { background: #1c2236; color: #666; }
-QLineEdit, QPlainTextEdit { background: #0d1b2a; border: 1px solid #0f3460; border-radius: 6px; color: #e8e8e8; padding: 6px; }
-QComboBox { background: #0f3460; border: 1px solid #1a4a8a; border-radius: 6px; color: white; padding: 6px 12px; }
-QComboBox QAbstractItemView { background: #16213e; color: #e8e8e8; }
-QSlider::groove:horizontal { background: #0f3460; height: 4px; border-radius: 2px; }
-QSlider::handle:horizontal { background: #e94560; width: 16px; height: 16px; border-radius: 8px; margin: -6px 0; }
-QSlider::sub-page:horizontal { background: #e94560; height: 4px; border-radius: 2px; }
-QCheckBox { color: #e8e8e8; spacing: 8px; }
-QCheckBox::indicator { width: 18px; height: 18px; border: 2px solid #0f3460; border-radius: 4px; background: #0d1b2a; }
-QCheckBox::indicator:checked { background: #e94560; border-color: #e94560; }
-QLabel { background: transparent; color: #e8e8e8; }
-QProgressBar { background: #0d1b2a; border: none; border-radius: 4px; height: 8px; }
-QProgressBar::chunk { background: #e94560; border-radius: 4px; }
+QPushButton { background: #141D2C; color: #F1F5F9; border: 1px solid #24334C; border-radius: 6px; padding: 7px 16px; }
+QPushButton:hover { background: #1E293B; border-color: #38BDF8; }
+QPushButton:pressed { background: #0E1726; }
+QPushButton:disabled { background: #0D1117; color: #475569; border-color: #161B22; }
+QLineEdit, QPlainTextEdit { background: #090E18; border: 1px solid #202D42; border-radius: 6px; color: #F1F5F9; padding: 6px; }
+QComboBox { background: #141D2C; border: 1px solid #223147; border-radius: 6px; color: #F1F5F9; padding: 6px 12px; }
+QComboBox QAbstractItemView { background: #111827; color: #F1F5F9; selection-background-color: #7C3AED; }
+QSlider::groove:horizontal { background: #1E293B; height: 4px; border-radius: 2px; }
+QSlider::handle:horizontal { background: #8B5CF6; width: 16px; height: 16px; border-radius: 8px; margin: -6px 0; }
+QSlider::sub-page:horizontal { background: #7C3AED; height: 4px; border-radius: 2px; }
+QCheckBox { color: #F1F5F9; spacing: 8px; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 2px solid #24334C; border-radius: 4px; background: #090E18; }
+QCheckBox::indicator:checked { background: #7C3AED; border-color: #7C3AED; }
+QLabel { background: transparent; color: #F1F5F9; }
+QProgressBar { background: #0D1424; border: 1px solid #1E2B45; border-radius: 4px; height: 8px; }
+QProgressBar::chunk { background: #7C3AED; border-radius: 4px; }
 QScrollArea { border: none; }
 """
 
@@ -178,13 +178,16 @@ class SettingsDialog(QDialog):
         parent: Optional[QWidget] = None,
         llm_manager: Any = None,
         tts_manager: Any = None,
+        config_manager: Any = None,
     ) -> None:
         super().__init__(parent)
         self._llm = llm_manager
         self._tts = tts_manager
+        self._config = config_manager
         self._pull_thread: Optional[_ModelPullThread] = None
         self._bench_thread: Optional[_BenchmarkThread] = None
         self._kokoro_thread: Optional[_KokoroDownloadThread] = None
+        self._brain_thread: Any = None
 
         self.setWindowTitle("Settings — Stickman Studio")
         self.setMinimumSize(640, 560)
@@ -209,8 +212,8 @@ class SettingsDialog(QDialog):
         btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         btns.button(QDialogButtonBox.Save).setText("Save Settings")
         btns.button(QDialogButtonBox.Save).setStyleSheet(
-            "QPushButton { background: #e94560; font-weight: bold; padding: 9px 24px; }"
-            "QPushButton:hover { background: #ff5a7a; }"
+            "QPushButton { background: #7C3AED; border: none; font-weight: bold; padding: 9px 24px; color: white; }"
+            "QPushButton:hover { background: #8B5CF6; }"
         )
         btns.accepted.connect(self._on_save)
         btns.rejected.connect(self.reject)
@@ -374,6 +377,14 @@ class SettingsDialog(QDialog):
         self._hw_encode_check = QCheckBox("Use NVIDIA Hardware Encoding (NVENC on GTX 1650)")
         self._hw_encode_check.setChecked(True)
         vg.addWidget(self._hw_encode_check)
+
+        self._editor_badge_check = QCheckBox("Show kinetic Editor Takeaways badge overlays on Mode 1 scenes")
+        self._editor_badge_check.setChecked(False)
+        vg.addWidget(self._editor_badge_check)
+
+        self._export_srt_check = QCheckBox("Export companion .srt subtitles alongside finished MP4s")
+        self._export_srt_check.setChecked(True)
+        vg.addWidget(self._export_srt_check)
         layout.addWidget(vid_group)
 
         layout.addStretch()
@@ -442,8 +453,59 @@ class SettingsDialog(QDialog):
         self._unload_llm_check.setChecked(True)
         layout.addWidget(self._unload_llm_check)
 
+        storage_grp = QGroupBox("Storage & Cache Cleanup")
+        stg = QVBoxLayout(storage_grp)
+        self._storage_lbl = QLabel("Inspecting LocalAppData storage…")
+        self._storage_lbl.setWordWrap(True)
+        self._storage_lbl.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        stg.addWidget(self._storage_lbl)
+        clean_btn = QPushButton("🧹 Clean Stale Temp && Legacy Previews")
+        clean_btn.clicked.connect(self._on_clean_storage)
+        stg.addWidget(clean_btn)
+        layout.addWidget(storage_grp)
+        self._refresh_storage_stats()
+
         layout.addStretch()
         return tab
+
+    def _refresh_storage_stats(self) -> None:
+        from pathlib import Path
+        import os
+
+        if self._config is not None:
+            base = Path(self._config.app_data_dir)
+        else:
+            base = Path.home() / "AppData" / "Local" / "OfflineStickmanStudio"
+
+        def _dir_mb(p: Path) -> float:
+            if not p.exists():
+                return 0.0
+            total = 0
+            for root, _dirs, files in os.walk(p):
+                for f in files:
+                    try:
+                        total += (Path(root) / f).stat().st_size
+                    except OSError:
+                        pass
+            return total / (1024 * 1024)
+
+        t_mb = _dir_mb(base / "temp")
+        c_mb = _dir_mb(base / "cache")
+        m_mb = _dir_mb(base / "models") + _dir_mb(base / "voices")
+        self._storage_lbl.setText(
+            f"AppData Path: {base}\nTemp: {t_mb:.1f} MB  |  Image Cache: {c_mb:.1f} MB  |  Offline Models & Voices: {m_mb:.1f} MB"
+        )
+
+    def _on_clean_storage(self) -> None:
+        if self._config is not None:
+            res = self._config.prune_temp_and_caches(max_age_days=0)
+            freed_mb = res.get("freed_bytes", 0) / (1024 * 1024)
+            QMessageBox.information(
+                self,
+                "Storage Cleaned",
+                f"Removed {res.get('removed_files', 0)} temporary/legacy files and freed {freed_mb:.1f} MB.",
+            )
+            self._refresh_storage_stats()
 
     def _build_about_tab(self) -> QWidget:
         tab = self._scrollable_tab()
@@ -500,7 +562,7 @@ class SettingsDialog(QDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         inner = QWidget()
-        inner.setStyleSheet("background: #16213e;")
+        inner.setStyleSheet("background: #131824;")
         inner_layout = QVBoxLayout(inner)
         inner_layout.setContentsMargins(14, 14, 14, 14)
         inner_layout.setSpacing(12)
@@ -839,8 +901,10 @@ class SettingsDialog(QDialog):
         self._tts_pitch_slider.setValue(max(-5, min(5, int(s.get("default_pitch", 0)))))
 
         self._ram_slider.setValue(int(s.get("max_render_ram_gb", 3)))
-        self._batch_slider.setValue(int(s.get("frame_batch_size", 24)))
+        self._batch_slider.setValue(int(s.get("frame_batch_size", 48)))
         self._unload_llm_check.setChecked(bool(s.get("unload_llm_after_planning", True)))
+        self._editor_badge_check.setChecked(bool(s.get("enable_editor_badge", False)))
+        self._export_srt_check.setChecked(bool(s.get("auto_export_srt", True)))
 
     def get_settings(self) -> dict:
         res_labels = ["1080p", "720p"]
@@ -855,6 +919,8 @@ class SettingsDialog(QDialog):
             "default_fps": fps_values[self._fps_combo.currentIndex()],
             "default_format": fmt_labels[self._format_combo.currentIndex()],
             "use_hardware_encoding": self._hw_encode_check.isChecked(),
+            "enable_editor_badge": self._editor_badge_check.isChecked(),
+            "auto_export_srt": self._export_srt_check.isChecked(),
             "default_voice": self._default_voice_combo.currentData() or "",
             "default_speed": round(self._tts_speed_slider.value() / 10.0, 2),
             "default_pitch": self._tts_pitch_slider.value(),

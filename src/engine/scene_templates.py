@@ -789,17 +789,21 @@ _NOUN_TO_PROP: dict[str, str] = {
 
 # Preferred fallback templates biased gently per StylePack aesthetic when script is neutral
 _STYLE_TEMPLATE_AFFINITY: dict[str, tuple[str, ...]] = {
-    "a1_classic_bw": ("HOOK_QUESTION", "COMPARISON_SPLIT", "EUREKA_CLARITY", "MIRROR_REFLECTION"),
-    "a2_modern_pop": ("TECH_DASHBOARD", "WEALTH_GROWTH_CHART", "EUREKA_CLARITY", "CELEBRATION_VICTORY"),
-    "a3_prehistoric_cave": ("PREHISTORIC_FIRE_HUNT", "GIVE_AND_CONTROL", "CONFLICT_DEBATE"),
-    "a4_cozy_storytelling": ("COZY_CAFE_REFLECT", "TEAMWORK_EMPATHY", "LET_GO_FREEDOM", "MORNING_ROUTINE"),
-    "a5_historical_cartoon": ("HISTORICAL_EDICT", "CONFLICT_DEBATE", "GIVE_AND_CONTROL", "READING_DISCOVERY"),
-    "a6_amber_noir": ("OVERTHINKING_MAZE", "INVISIBLE_STRINGS", "SURVIVAL_DANGER", "MIRROR_REFLECTION"),
-    "b1_minimal_line_art": ("EUREKA_CLARITY", "COMPARISON_SPLIT", "PROGRESS_JOURNEY", "CROSSROADS_CHOICE"),
-    "b2_colorful_hand_drawn": ("TEAMWORK_EMPATHY", "LET_GO_FREEDOM", "PROGRESS_JOURNEY", "CELEBRATION_VICTORY"),
-    "b3_retro_tv": ("HOOK_QUESTION", "OVERTHINKING_MAZE", "EUREKA_CLARITY", "CROWD_PRESSURE"),
-    "b4_survival_thriller": ("SURVIVAL_DANGER", "INVISIBLE_STRINGS", "PROGRESS_JOURNEY", "MIRROR_REFLECTION"),
-    "b5_character_explainer": ("WEALTH_GROWTH_CHART", "TECH_DASHBOARD", "COMPARISON_SPLIT", "TEACHER_LESSON"),
+    "s1_rsa_whiteboard": ("HOOK_QUESTION", "COMPARISON_SPLIT", "EUREKA_CLARITY", "MIRROR_REFLECTION"),
+    "s2_cyberpunk_neon": ("TECH_DASHBOARD", "SURVIVAL_DANGER", "INVISIBLE_STRINGS", "PROGRESS_JOURNEY"),
+    "s3_retro_pop_comic": ("TECH_DASHBOARD", "WEALTH_GROWTH_CHART", "EUREKA_CLARITY", "CELEBRATION_VICTORY"),
+    "s4_notion_startup": ("WEALTH_GROWTH_CHART", "TECH_DASHBOARD", "COMPARISON_SPLIT", "TEACHER_LESSON"),
+    "s5_dark_gold_wealth": ("WEALTH_GROWTH_CHART", "OVERTHINKING_MAZE", "EUREKA_CLARITY", "CELEBRATION_VICTORY"),
+    "s6_chalkboard_academy": ("TEACHER_LESSON", "COMPARISON_SPLIT", "EUREKA_CLARITY", "PROGRESS_JOURNEY"),
+    "s7_ghibli_watercolor": ("COZY_CAFE_REFLECT", "TEAMWORK_EMPATHY", "LET_GO_FREEDOM", "MORNING_ROUTINE"),
+    "s8_shonen_manga": ("CONFLICT_DEBATE", "PROGRESS_JOURNEY", "EUREKA_CLARITY", "CELEBRATION_VICTORY"),
+    "s9_retro_arcade": ("HOOK_QUESTION", "OVERTHINKING_MAZE", "EUREKA_CLARITY", "CROWD_PRESSURE"),
+    "s10_blueprint_cad": ("TECH_DASHBOARD", "COMPARISON_SPLIT", "PROGRESS_JOURNEY", "TEACHER_LESSON"),
+    "s11_graffiti_punk": ("CONFLICT_DEBATE", "CROWD_PRESSURE", "HOOK_QUESTION", "CELEBRATION_VICTORY"),
+    "s12_cinematic_noir": ("OVERTHINKING_MAZE", "INVISIBLE_STRINGS", "SURVIVAL_DANGER", "MIRROR_REFLECTION"),
+    "s13_cinematic_storyteller": ("HISTORICAL_EDICT", "PROGRESS_JOURNEY", "GIVE_AND_CONTROL", "READING_DISCOVERY"),
+    "s14_chameleon_adaptive": ("HOOK_QUESTION", "COMPARISON_SPLIT", "EUREKA_CLARITY", "PROGRESS_JOURNEY"),
+    "s15_minimalist_accent": ("EUREKA_CLARITY", "COMPARISON_SPLIT", "PROGRESS_JOURNEY", "CROSSROADS_CHOICE"),
 }
 
 
@@ -828,7 +832,7 @@ def select_diverse_scene_template(
     prev_template: Optional[str] = None,
     prev_bg: Optional[str] = None,
     used_templates: Optional[set[str]] = None,
-    style_id: str = "a1_classic_bw",
+    style_id: str = "s1_rsa_whiteboard",
 ) -> tuple[str, dict[str, Any]]:
     """
     Semantically score THIS narration beat against SCENE_TEMPLATES while factoring in
@@ -874,14 +878,14 @@ def select_diverse_scene_template(
     best_name = scores[0][1]
     tpl = SCENE_TEMPLATES[best_name]
 
-    # Pick background matching StylePack preference if the template background clashes (e.g. OFFICE in Cave)
+    # Pick background matching StylePack preference if the template background clashes
     bg = tpl["background"]
-    if pack.id == "a3_prehistoric_cave" and bg in ("OFFICE", "CITY", "CLASSROOM"):
+    if pack.primary_outfit == "hide_tunic" and bg in ("OFFICE", "CITY", "CLASSROOM"):
         bg = "CAVE"
-    elif pack.id == "a5_historical_cartoon" and bg == "OFFICE":
+    elif pack.primary_outfit == "cloak_hood" and bg == "OFFICE":
         bg = "CASTLE"
-    elif pack.id == "b4_survival_thriller" and bg in ("OFFICE", "PARK", "CLASSROOM"):
-        bg = "MOUNTAIN"
+    elif pack.id in ("s2_cyberpunk_neon", "s12_cinematic_noir") and bg in ("OFFICE", "PARK", "CLASSROOM"):
+        bg = "CITY" if pack.id == "s2_cyberpunk_neon" else "MOUNTAIN"
     elif prev_bg and bg == prev_bg and pack.preferred_backgrounds:
         for alt_bg in pack.preferred_backgrounds:
             if alt_bg != prev_bg:
@@ -931,12 +935,12 @@ def select_diverse_scene_template(
                 out["objects"].append({"asset": asset, "x": chosen[0], "y": chosen[1], "width": 0.14, "height": 0.14})
                 existing_assets.add(asset)
 
-    # Adapt modern OFFICE laptops/glass UI in Cave/Historical styles into native props unless explicitly spoken
-    if pack.id == "a3_prehistoric_cave" and "laptop" not in text:
+    # Adapt modern OFFICE props in primitive/historical aesthetic styles unless explicitly spoken
+    if pack.primary_outfit == "hide_tunic" and "laptop" not in text:
         out["objects"] = [o for o in out["objects"] if o.get("asset") not in ("LAPTOP", "TABLE", "GLASS_CARD")]
         if "CAMPFIRE" not in existing_assets:
             out["objects"].append({"asset": "CAMPFIRE", "x": 0.44, "y": 0.56, "width": 0.16, "height": 0.16})
-    elif pack.id == "a5_historical_cartoon" and "laptop" not in text:
+    elif pack.primary_outfit == "cloak_hood" and "laptop" not in text:
         out["objects"] = [o for o in out["objects"] if o.get("asset") not in ("LAPTOP", "GLASS_CARD")]
         if "SCROLL" not in existing_assets and len(out["objects"]) < 2:
             out["objects"].append({"asset": "SCROLL", "x": 0.68, "y": 0.25, "width": 0.14, "height": 0.14})
@@ -944,11 +948,11 @@ def select_diverse_scene_template(
     return best_name, out
 
 
-def match_scene_template(narration: str, topic: str = "", style_id: str = "a1_classic_bw") -> tuple[str, dict[str, Any]]:
+def match_scene_template(narration: str, topic: str = "", style_id: str = "s1_rsa_whiteboard") -> tuple[str, dict[str, Any]]:
     return select_diverse_scene_template(narration=narration, style_id=style_id)
 
 
-def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "a1_classic_bw") -> dict[str, Any]:
+def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "s1_rsa_whiteboard") -> dict[str, Any]:
     """Ensure any scene dict (from LLM JSON or templates) is 100% ready for SceneComposer."""
     normalized = dict(scene)
     narration = str(scene.get("narration", ""))
@@ -988,7 +992,7 @@ def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "a1_clas
                         sx, ex = (0.42, 0.50) if facing == "right" else (0.58, 0.50)
                     act_c = action
                     emo_c = emotion
-                    acc_c = "cap" if pack.id != "a3_prehistoric_cave" else "caveman_hair"
+                    acc_c = "cap" if pack.primary_outfit != "hide_tunic" else "caveman_hair"
                 else:
                     if idx == 0:
                         # Speaker steps forward toward Person B with purposeful engagement
@@ -1001,7 +1005,7 @@ def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "a1_clas
                     else:
                         sx, ex = 0.84, 0.82
                         facing = "left"
-                    acc_c = ("cap" if idx == 0 else "glasses") if pack.id != "a3_prehistoric_cave" else "none"
+                    acc_c = ("cap" if idx == 0 else "glasses") if pack.primary_outfit != "hide_tunic" else "none"
                     if idx == 0:
                         act_c = action
                         emo_c = emotion

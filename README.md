@@ -10,7 +10,7 @@
   <a href="https://github.com/atharv01h/Stickman-Studio/issues"><img src="https://img.shields.io/github/issues/atharv01h/Stickman-Studio?style=for-the-badge&color=EC4899" alt="GitHub Issues"></a>
   <a href="https://github.com/atharv01h/Stickman-Studio/pulls"><img src="https://img.shields.io/badge/PRs-Welcome-22C55E.svg?style=for-the-badge" alt="PRs Welcome"></a>
   <img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="License: MIT">
-  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-3776AB.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776AB.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-22C55E.svg?style=for-the-badge" alt="100% Offline">
   <img src="https://img.shields.io/badge/Zero_Cloud-100%25_Free-06B6D4.svg?style=for-the-badge" alt="100% Free & Offline">
@@ -52,6 +52,25 @@
 
 ---
 
+## 🔥 What's New in Stickman Studio 2.7 (Pure-Python Engine, Creator Tools & Hardening)
+
+Stickman Studio 2.7 delivers a major architecture, performance, security, and creator-workflow upgrade across both production engines:
+
+- 🎬 **Pure-Python Animated Sprite Compositor ([cis_manifest_renderer.py](src/engine/cis_manifest_renderer.py))**:
+  Mode 2 (Cinematic Illustrated) now executes keyframed multi-sprite transforms (`image`, `ellipse`, `line`, `underline`, `arrow`, `text`), brand watermarks, and synchronized kinetic captions natively in Python + FFmpeg — supporting **`9:16` Vertical**, **`16:9` Widescreen**, and **`1:1` Square** formats across both **720p** and **1080p** out-of-the-box with zero external Node.js dependencies.
+- 🎞 **Interactive Pre-Render Storyboard Editor ([storyboard_dialog.py](src/ui/storyboard_dialog.py)) & Brand Kit ([brand_kit_dialog.py](src/ui/brand_kit_dialog.py))**:
+  Review async scene thumbnails, edit narration, swap emotions/backgrounds/cameras/actions before full export, and save reusable `@handle` watermarks and custom hex palettes applied automatically to Mode 1 and Mode 2 renders.
+- 📦 **Non-Blocking Batch Render Queue & Headless CLI (`--batch`) ([batch_queue_panel.py](src/ui/batch_queue_panel.py))**:
+  Queue multiple Mode 1 / Mode 2 video jobs cleanly inside the **📦 Batch Queue** tab or run automated batch production headlessly via `python main.py --batch queue.json`.
+- 🗣️ **RMS Speech-Envelope Lip-Sync, `.SRT`/`.VTT` Subtitles & Safe-Zone HUD**:
+  Replaced blind mouth toggling with per-frame RMS audio envelope viseme tracking (`compute_speech_envelope`), added automatic companion `.srt` / `.vtt` subtitle export ([generator.py](src/captions/generator.py)), and added a toggleable **📐 Safe Zones** guide overlay (`9:16` Reels/Shorts/TikTok margins) in [preview_player.py](src/ui/preview_player.py).
+- ⚡ **4.8x Faster Cold Boot & 2.1x Faster 720p Sprite Rendering**:
+  Switched diffusion probing to lightweight `find_spec` lazy detection (`~3.6s` cold boot, `~130 MB` initial RSS vs `~17.5s` / `472 MB`), implemented tight bounding-box 2x sprite downsampling & cached static props (`26+ fps` 720p composition), removed duplicate frame washes, and freed caches automatically after each export.
+- 🛡️ **Security, Integrity & Unified `%LOCALAPPDATA%` Storage ([security_utils.py](src/utils/security_utils.py))**:
+  Enforced SHA-256 verification for Kokoro model weights, hardened Windows SAPI synthesis via temporary UTF-8 files + `-EncodedCommand` without string interpolation, enforced pixel/format bounds on loaded images, normalized loopback URLs, consolidated writable data under `%LOCALAPPDATA%\OfflineStickmanStudio\` with atomic writes and 7-day temp pruning, and added a 21-test `unittest` suite + Windows CI ([ci.yml](.github/workflows/ci.yml)).
+
+---
+
 ## 🔥 What's New in Stickman Studio 2.6 (Autonomous AI Director & Living Visual Intelligence)
 
 Stickman Studio 2.6 introduces an autonomous **Inbuilt AI Director**, **Continuous Character Kinematics**, **Dynamic Multi-Layout Staging**, **Topic-Specific Procedural World Generation**, and **Moving Stickman Text Boundary Protection**:
@@ -86,28 +105,28 @@ Stickman Studio 2.6 introduces an autonomous **Inbuilt AI Director**, **Continuo
 
 Stickman Studio 2.5 introduces a comprehensive, deep-level overhaul of **Cinematic Illustrated Mode** (`CISPipeline`), dramatically scaling visual resources, procedural intelligence, and performance:
 
-- 🎨 **Massive 1,000+ Procedural Vector Objects Library**:
-  Engineered a high-performance procedural vector engine ([procedural_object_engine.py](file:///D:/StickMan%20video%20software/src/engine/procedural_object_engine.py)) spanning 15 concrete domains (Vehicles, Tech, Finance, Tools, Fitness, Medical, Nature, Animals, Food, Architecture, Psychology, Social, Science, Music, Fantasy) featuring iconic, glossy vector art (twin-bell alarm clocks with 12 hour ticks, modern smartphones with dynamic islands & chat bubbles, glossy highlight hearts, retro cars, etc.).
+- 🎨 **Massive Procedural Vector Objects Library**:
+  Engineered a high-performance procedural vector engine ([procedural_object_engine.py](src/engine/procedural_object_engine.py)) spanning 15 domains (Vehicles, Tech, Finance, Tools, Fitness, Medical, Nature, Animals, Food, Architecture, Psychology, Social, Science, Music, Fantasy) with bespoke vector props and deterministic fallback glyphs.
 - 🌐 **Universal Generative Semantic Synthesizer**:
   Deterministically creates handsome, heraldic vector badges and symbols for *any* arbitrary English noun not in the static catalog — ensuring 100% visual coverage with 0 blanks and zero debug text boxes!
-- 🌌 **1,750+ Procedural Environmental Backgrounds**:
-  Expanded [ai_background_engine.py](file:///D:/StickMan%20video%20software/src/engine/ai_background_engine.py) to synthesize 35 distinct atmospheric skies and 50 horizon environments tailored per sentence beat, replacing flat blank paper with rich Light Mode (clean architectural outlines on paper) and Dark Mode (glowing cosmic neon).
+- 🌌 **Procedural Environmental Backgrounds (35 Skies × 50 Horizons)**:
+  Expanded [ai_background_engine.py](src/engine/ai_background_engine.py) to synthesize 35 atmospheric skies and all **50 bespoke horizon environments** tailored per sentence beat, replacing flat paper with rich Light Mode outlines and Dark Mode glowing vistas.
 - 🎬 **45 Cinematic Choreographies**:
   Expanded from 20 to 45 bespoke scene choreographies covering Stoicism, Dark Psychology, Tech/AI, Wealth, Neuroscience, Athletics, Relationships, and Life Metaphors.
 - 🛡️ **Smart Collision-Free Positioning & CTA Guard**:
-  Integrated 2D spatial bounding-box collision clearance in [cis_scene_illustrator.py](file:///D:/StickMan%20video%20software/src/engine/cis_scene_illustrator.py). Props automatically detect occupied coordinates and never collide with actors, mirrors, or the interactive `BOOKMARK & FOLLOW` CTA button.
-- ⏱️ **Sub-Second Audio-to-Video Synchronization**:
-  Introduced [timeline_manager.py](file:///D:/StickMan%20video%20software/src/engine/timeline_manager.py) to lock audio and video durations to exact frame-accurate boundaries, eliminating audio cutoffs and lingering silent video frames.
-- 💎 **Obsidian Studio 2.0 UI**:
-  Upgraded [main_window.py](file:///D:/StickMan%20video%20software/src/ui/main_window.py) and [cis_mode_panel.py](file:///D:/StickMan%20video%20software/src/ui/cis_mode_panel.py) with an obsidian `#0A0E17` palette, glowing segmented mode switcher pills (`🎬 Moving Stickman` / `✦ Cinematic Illustrated`), numbered step badges (`💡 Step 1`, `📝 Step 2`, `⏱️ Step 3`), and a live target-aware word counter meter.
-- ⚡ **Optimized for 8 GB RAM & 4 GB VRAM**:
-  Entirely procedural execution with sub-millisecond generation per asset, zero memory leakage, and lightweight performance on AMD Ryzen 5 / GTX 1650 hardware.
+  Integrated 2D spatial bounding-box collision clearance in [cis_scene_illustrator.py](src/engine/cis_scene_illustrator.py). Props automatically detect occupied coordinates and never collide with actors, mirrors, or the interactive `BOOKMARK & FOLLOW` CTA button.
+- ⏱️ **Sub-Second Audio-Video & Dialogue Synchronization**:
+  Introduced [timeline_manager.py](src/engine/timeline_manager.py) + 24 kHz dialogue sample-rate resampling (`TTSManager.synthesize_dialogue`) and safe FFmpeg pipe/mixer handling so multi-speaker dialogue, music, SFX, and video frames stay bit-accurate.
+- 💎 **Obsidian Studio Desktop UI**:
+  Upgraded [main_window.py](src/ui/main_window.py), [cis_mode_panel.py](src/ui/cis_mode_panel.py), [settings_dialog.py](src/ui/settings_dialog.py), and [progress_dialog.py](src/ui/progress_dialog.py) with a cohesive `#0A0E17` / `#7C3AED` obsidian slate palette, segmented mode pills, sticky action footer, mode-synced style workspace, and target-aware word counter.
+- ⚡ **Optimized for 8 GB RAM Laptops & Dedicated GPUs**:
+  Tight-bbox 2x sprite rendering, bounded bitmap caches cleared after export, CPU (`libx264`) or NVIDIA NVENC GPU encoding, and non-blocking async UI workers.
 
 ---
 
 ## 🌟 Studio Interface Overview
 
-Stickman Studio runs inside a sleek, non-blocking **Obsidian-Studio PySide6 UI** built for fast startup (`< 1s`), smooth tab switching, live style card previews rendered asynchronously, and instant two-way engine controls:
+Stickman Studio runs inside a unified, non-blocking **Obsidian-Studio PySide6 UI** built for fast startup (`~3.6s`), smooth mode-synced tab switching, live style card previews rendered asynchronously, sticky primary controls, and offline batch scheduling:
 
 <p align="center">
   <img src="docs/images/ui_studio.png" alt="Stickman Studio Obsidian Dark UI" width="95%">
@@ -117,7 +136,7 @@ Stickman Studio runs inside a sleek, non-blocking **Obsidian-Studio PySide6 UI**
 
 ## 🎥 StickMan Videos Showcase (Real Production Demos)
 
-Below are real-world, full-length productions created and rendered end-to-end with **Stickman Studio** (from `D:\StickMan Videos`), showcasing procedural stickman kinematics, semantic prop choreography, kinetic subtitles, and multi-scene pacing:
+Below are real-world, full-length productions created and rendered end-to-end with **Stickman Studio**, showcasing procedural stickman kinematics, semantic prop choreography, kinetic subtitles, and multi-scene pacing:
 
 <table align="center" width="85%">
   <tr>
@@ -338,12 +357,12 @@ Full procedural 2x supersampled stickman acting, prop handoffs, facial expressio
                                                │
                                                ▼
                                  [ Timeline & Rendering Engine ]
-                        • TimelineManager (Frame-Accurate Audio-Video Sync)
-                        • Native Autopilot / Canvas Compositor & FFmpeg NVENC
-                        • Optional Animated Ending Follow / CTA Card
+                        • CentralTimelineManager (0ms Audio-Video Drift)
+                        • Native CISManifestRenderer & Mode 1 Compositor
+                        • Optional Animated CTA, Brand Watermark & .SRT/.VTT Export
                                                │
                                                ▼
-                                    🎬 Fullscreen 1080p MP4
+                                  🎬 720p / 1080p MP4 + .SRT
 ```
 
 ---
@@ -355,10 +374,10 @@ Designed specifically to operate efficiently within tight hardware envelopes:
 | Component | Minimum Specification | Recommended Specification |
 |---|---|---|
 | **Operating System** | Windows 10 (64-bit) | Windows 11 (64-bit) |
-| **Processor** | Intel Core i5 / AMD Ryzen 3 | AMD Ryzen 5 4600H / Intel Core i7 |
+| **Processor** | Intel Core i5 / AMD Ryzen 3 | AMD Ryzen 5 / Intel Core i7 |
 | **System RAM** | 8 GB RAM | 8 GB – 16 GB RAM |
-| **Graphics Card** | Intel UHD Graphics (CPU Mode) | NVIDIA GTX 1650 (4 GB VRAM) or higher |
-| **Python** | Python 3.11+ | Python 3.11 or 3.12 (for CUDA PyTorch wheels) |
+| **Graphics Card** | Integrated Graphics (CPU Mode) | NVIDIA GPU (4+ GB VRAM, NVENC) |
+| **Python** | Python 3.11+ | Python 3.11 – 3.14 |
 | **Disk Space** | 4 GB free space | 8 GB free space (for models & videos) |
 
 ---
@@ -381,21 +400,23 @@ setup_windows.bat
 ```
 
 What the automated installer configures:
-- **Python & Pip**: Detects Python 3.10+ (or auto-installs Python 3.11 via `winget` if Python is missing)
+- **Python & Pip**: Detects Python 3.11+ (or auto-installs Python 3.11 via `winget` if missing or older)
 - **Python Dependencies**: Installs and verifies `PySide6`, `Pillow`, `numpy`, `soundfile`, `requests`, `tqdm`, `kokoro-onnx`, `piper-tts`
-- **FFmpeg & FFprobe**: Locates local/system binaries or auto-downloads Gyan.dev essentials build into `./ffmpeg/` and permanently registers it in your Windows User `Path`
-- **Neural Voices (~115 MB)**: Automatically downloads and caches `kokoro-v1.0.int8.onnx` and `voices-v1.0.bin` (54 voices across 8 languages)
+- **FFmpeg & FFprobe**: Locates local/system binaries or downloads Gyan.dev builds into `./ffmpeg/` and registers them in your Windows User `Path`
+- **Neural Voices (~116 MB, SHA-256 Verified)**: Automatically downloads, checksum-verifies, and caches `kokoro-v1.0.int8.onnx` and `voices-v1.0.bin` under `%LOCALAPPDATA%\OfflineStickmanStudio\voices\kokoro`
 - **Directories & Typography**: Initializes runtime folders and verifies bundled `Caveat.ttf` & `NotoSans.ttf` fonts
 - **Hardware Acceleration Probe**: Tests NVIDIA NVENC GPU acceleration (`h264_nvenc`) with automatic fallback to high-quality CPU encoding (`libx264`)
 
 > [!NOTE]
 > Once setup completes and local models (`Kokoro ONNX`, optional `LCM_Dreamshaper_v7`) are cached, you can disconnect from the internet completely — everything runs 100% offline.
 
-### 3. Launch & Health Check
+### 3. Launch, Batch CLI & Automated Tests
 
 ```batch
-run.bat          :: Launch GUI (or run: python main.py)
-health_check.bat :: Verify dependencies, FFmpeg & GPU status
+run.bat                                     :: Launch GUI (or: python main.py)
+health_check.bat                            :: Verify dependencies, FFmpeg & GPU status
+python main.py --batch queue.json           :: Render a saved JSON batch queue headlessly
+python -m unittest discover -s tests -v     :: Run automated unit, UI & E2E verification suite
 ```
 
 ---
@@ -407,8 +428,8 @@ health_check.bat :: Verify dependencies, FFmpeg & GPU status
 3. **Select Style & Background AI**:
    - Keep **`AUTO • AI Script Studio (Best)`** / **`✨ Auto (Mix + Custom Styles)`** selected for dynamic script-matched variety.
    - Pick **Procedural Vector AI** (instant) or **LCM DreamShaper AI** (local diffusion scenic backdrops).
-4. **Voice Speed & Ending CTA**: Keep **Voice Speed: Auto (Smart Fit)** enabled and optionally toggle **Ending Follow / CTA Screen** with your handle/call-to-action.
-5. **Generate & Export**: Click **Generate Video** (or **Generate Illustrated Video**), preview right inside the **Preview & Export** tab, or find your rendered MP4 inside `output/`.
+4. **Customize Storyboard & Brand Kit (Optional)**: Click **🎞 Storyboard** to preview/tweak individual scenes before encoding, or **🎨 Brand Kit** to add your `@handle` corner watermark.
+5. **Generate, Queue or Export**: Click **Generate Video** (or **➕ Queue** to batch later), toggle **📐 Safe Zones** or export **`.SRT`** inside **Preview && Export**, and collect exports in your configured output folder.
 
 ---
 
@@ -416,10 +437,11 @@ health_check.bat :: Verify dependencies, FFmpeg & GPU status
 
 ```
 Stickman-Studio/
-├── .github/                           # Community health & issue templates
+├── .github/                           # CI workflow, issue templates & PR template
 │   ├── ISSUE_TEMPLATE/
 │   │   ├── bug_report.md
 │   │   └── feature_request.md
+│   ├── workflows/ci.yml               # Windows headless test & compile CI
 │   └── pull_request_template.md
 ├── assets/
 │   └── fonts/                         # Bundled Caveat & NotoSans typography + OFL licenses
@@ -434,28 +456,29 @@ Stickman-Studio/
 │       ├── auto_styles_showcase.png
 │       ├── sample_scene.png
 │       ├── styles_grid.png
-│       └── demos/                     # Real production GIF video demos from D:\StickMan Videos
+│       └── demos/                     # Rendered example video GIF demos
 │           ├── demo1_overthinking_night.gif
 │           ├── demo2_illusion_puppet.gif
 │           ├── demo3_martyr_trap.gif
 │           └── demo4_remember_utility.gif
 ├── src/
 │   ├── animation/                     # Moving Stickman kinematics, props, & compositor
-│   │   ├── assets.py                  # Procedural vector props & cache-keyed backgrounds
-│   │   ├── scene_composer.py          # Director transitions, camera choreography & auto styles
+│   │   ├── assets.py                  # Procedural vector props & tight-cropped sprite cache
+│   │   ├── scene_composer.py          # Director transitions, brand watermarks & RMS lip-sync
 │   │   └── stickman.py                # 3-phase joint animator & facial expression engine
 │   ├── audio/                         # Programmatic DSP music, SFX, & sidechain audio mixer
-│   ├── captions/                      # Word-level kinetic typography & subtitles
+│   ├── captions/                      # Word-level kinetic typography, .srt & .vtt export
 │   ├── engine/                        # Core AI orchestration, CIS & diffusion engines
-│   │   ├── ai_background_engine.py    # 1,750+ procedural vector sky & horizon environments
-│   │   ├── cis_manifest_builder.py    # Multi-shot kinetic manifest & mixed theme builder
+│   │   ├── ai_background_engine.py    # 35 skies × 50 bespoke horizon environments
+│   │   ├── cis_manifest_builder.py    # Multi-shot kinetic manifest (`16:9`, `9:16`, `1:1`)
+│   │   ├── cis_manifest_renderer.py   # Pure-Python keyframed multi-sprite compositor
 │   │   ├── cis_pipeline.py            # Mode 2 Cinematic Illustrated end-to-end orchestrator
 │   │   ├── cis_scene_illustrator.py   # 45-choreography sprite/prop/collision-free illustrator
 │   │   ├── cis_storyboard_planner.py  # Semantic script-to-choreography & CTA planner
 │   │   ├── inbuilt_ai_director.py     # Autonomous shot director, pacing & camera choreography
-│   │   ├── lcm_image_engine.py        # Local SimianLuo/LCM_Dreamshaper_v7 diffusion engine
+│   │   ├── lcm_image_engine.py        # Lazy-checked local LCM_Dreamshaper_v7 diffusion engine
 │   │   ├── llm_manager.py             # Optional local Ollama LLM integration
-│   │   ├── procedural_object_engine.py# 1,000+ vector objects across 15 domains & synthesizer
+│   │   ├── procedural_object_engine.py# Vector objects across 15 domains & synthesizer
 │   │   ├── procedural_scene_engine.py # Scene 0 establishing shot & domain environment mapper
 │   │   ├── quality_control.py         # Automated QA, collision clearance & visual verification
 │   │   ├── scene_planner.py           # Natural language script decomposition
@@ -463,36 +486,44 @@ Stickman-Studio/
 │   │   ├── semantic_scene_brain.py    # In-process neural semantic metaphor & emotion engine
 │   │   ├── text_sanitizer.py          # Visual text sanitizer & typography protector
 │   │   └── timeline_manager.py        # Frame-accurate audio-video timeline synchronization
-│   ├── styles/                        # Mode 1 Auto synthesizer & S1-S15 style pack registry
-│   ├── tts/                           # Offline Kokoro ONNX & SAPI TTS + auto voice speed
+│   ├── styles/                        # Mode 1 Auto synthesizer & S1–S15 style pack registry
+│   ├── tts/                           # Offline Kokoro ONNX, Piper & SAPI + RMS lip-sync envelope
 │   ├── ui/                            # Obsidian-Studio PySide6 desktop GUI
+│   │   ├── batch_queue_panel.py       # Persistent non-blocking batch render queue
+│   │   ├── brand_kit_dialog.py        # Creator handle watermark & palette dialog
 │   │   ├── cis_mode_panel.py          # Mode 2 controls (canvas, engine, pacing, CTA)
 │   │   ├── dual_script_editor.py      # Dual-character dialogue script editor
-│   │   ├── main_window.py             # Obsidian Studio 2.0 main window & hero mode switcher
-│   │   ├── preview_player.py          # Native video preview player
-│   │   ├── settings_dialog.py         # Hardware & configuration controls
+│   │   ├── main_window.py             # Main studio window, sticky CTA bar & mode sync
+│   │   ├── preview_player.py          # Preview player with Safe-Zone HUD & .SRT export
+│   │   ├── progress_dialog.py         # Obsidian progress dialog with safe cancel handling
+│   │   ├── settings_dialog.py         # Hardware, storage cleaner & brand/caption settings
+│   │   ├── storyboard_dialog.py       # Pre-render visual storyboard editor
 │   │   ├── style_cards.py             # Async 16-card style gallery with AUTO hero card
-│   │   └── voice_panel.py             # Voice selection & auto/manual speed controls
-│   ├── utils/                         # Configuration and hardware detection
-│   └── video/                         # Mode 1 FFmpeg NVENC/CPU encoding pipeline
-├── .gitignore                         # Clean repository filter (blocks cache/models/temp)
+│   │   └── voice_panel.py             # Async voice preview & auto/manual speed controls
+│   ├── utils/                         # Config, SHA-256/image security & TTL GPU probes
+│   │   ├── config_manager.py          # %LOCALAPPDATA% atomic config & auto temp pruning
+│   │   ├── security_utils.py          # SHA-256 verification, safe image open & sanitization
+│   │   └── system_info.py             # Hardware detection & TTL-cached NVENC check
+│   └── video/                         # Mode 1 FFmpeg threaded encoder & orchestrator
+├── tests/                             # Automated headless unittest suite (audio, security, UI, E2E)
+├── .gitignore                         # Blocks cache, models, temp, audit & personal files
 ├── CONTRIBUTING.md                    # Contributor guide & development setup
 ├── health_check.bat                   # Diagnostic environment checker
 ├── LICENSE                            # MIT License (Atharv Hatwar)
-├── main.py                            # Application launch orchestrator
+├── main.py                            # Application launch & --batch CLI orchestrator
 ├── README.md                          # Comprehensive project documentation
-├── requirements.txt                   # Python dependencies
+├── requirements.txt                   # Pinned compatible Python dependencies
 ├── run.bat                            # One-click startup script
 ├── setup_windows.bat                  # Automated Windows environment installer launcher
-└── setup_windows.ps1                  # One-click PowerShell installation & dependency engine
+└── setup_windows.ps1                  # One-click PowerShell installer with SHA-256 verification
 ```
 
 ---
 
-## 🔧 GPU Acceleration Tips (GTX 1650 / NVIDIA)
+## 🔧 GPU Acceleration Tips (NVIDIA / CUDA)
 
 - **Python 3.11 / 3.12 with CUDA**:
-  If you have an NVIDIA GPU (such as GTX 1650 4GB) and want PyTorch CUDA acceleration for LCM diffusion backgrounds:
+  If you have a compatible NVIDIA GPU and want PyTorch CUDA acceleration for LCM diffusion backgrounds:
   ```bash
   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
   ```

@@ -325,7 +325,7 @@ class ScriptIntelligenceEngine:
         beat: dict[str, Any],
         context_history: Optional[list[dict[str, Any]]] = None,
         duration: float = 4.0,
-        style_id: str = "a1_classic_bw",
+        style_id: str = "s1_rsa_whiteboard",
         topic: str = "",
         total_beats: int = 1,
     ) -> dict[str, Any]:

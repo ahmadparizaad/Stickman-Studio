@@ -7,6 +7,8 @@ import io
 import logging
 import shutil
 import subprocess
+import threading
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -159,8 +161,9 @@ class VideoEncoder:
             process = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except FileNotFoundError:
             raise RuntimeError(
@@ -168,6 +171,31 @@ class VideoEncoder:
                 "Please install FFmpeg and ensure it is on PATH."
             )
 
+        # Drain FFmpeg stderr on a background daemon thread so pipe buffers never deadlock
+        stderr_buf: deque[bytes] = deque(maxlen=64)
+
+        def _drain_stderr() -> None:
+            pipe = process.stderr
+            if pipe is None:
+                return
+            try:
+                while True:
+                    chunk = pipe.read(4096)
+                    if not chunk:
+                        break
+                    stderr_buf.append(chunk)
+            except Exception:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
+        drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        drain_thread.start()
+        setattr(process, "_stderr_buf", stderr_buf)
+        setattr(process, "_stderr_thread", drain_thread)
         return process
 
     def write_frame(
@@ -211,13 +239,23 @@ class VideoEncoder:
             except OSError:
                 pass
 
+        drain_thread = getattr(process, "_stderr_thread", None)
+        stderr_buf = getattr(process, "_stderr_buf", None)
+
         try:
-            _, stderr = process.communicate(timeout=120)
+            process.wait(timeout=120)
         except subprocess.TimeoutExpired:
             logger.error("FFmpeg timed out during finalization; killing process.")
             process.kill()
-            process.communicate()
+            process.wait()
+            if drain_thread is not None:
+                drain_thread.join(timeout=2.0)
             return False
+
+        if drain_thread is not None:
+            drain_thread.join(timeout=5.0)
+
+        stderr = b"".join(stderr_buf) if stderr_buf is not None else b""
 
         if process.returncode != 0:
             stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""

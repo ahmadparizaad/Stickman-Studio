@@ -204,8 +204,9 @@ class CISModePanel(QWidget):
                     "QPushButton#cisAccentBtn:checked { background: #30363D; border-color: #A78BFA; }"
                 )
             else:
+                txt_col = "#0F172A" if color.upper() in ("#F5A623", "#FACC15", "#FFD700") else "#FFFFFF"
                 btn.setStyleSheet(
-                    f"QPushButton#cisAccentBtn {{ background: {color}; }}"
+                    f"QPushButton#cisAccentBtn {{ background: {color}; color: {txt_col}; font-weight: 700; }}"
                     f"QPushButton#cisAccentBtn:checked {{ border-color: white; }}"
                 )
             btn.clicked.connect(lambda _, c=color: self._on_accent_selected(c))
@@ -234,9 +235,9 @@ class CISModePanel(QWidget):
         self._visual_style_combo.addItem("🌌 Science, Space & Cosmos", "science_space_nature")
         self._visual_style_combo.addItem("🎭 Relatable Daily Life & Comedy", "comedy_daily_relatable")
         self._visual_style_combo.addItem("🧠 Dark Psychology & Behavior", "psychology_human_behavior")
-        self._visual_style_combo.addItem("📓 Classic White Sketchbook (B1 Ink)", "B1")
-        self._visual_style_combo.addItem("📰 Warm Editorial (B2 Cream)", "B2")
-        self._visual_style_combo.addItem("🌌 Obsidian Dark Chalkboard (B3 Neon)", "B3")
+        self._visual_style_combo.addItem("📓 Sketchbook Ink (Light)", "B1")
+        self._visual_style_combo.addItem("📰 Warm Editorial Paper (Cream)", "B2")
+        self._visual_style_combo.addItem("🌌 Obsidian Neon Chalkboard (Dark)", "B3")
         self._visual_style_combo.setCurrentIndex(0)
         self._visual_style_combo.currentIndexChanged.connect(self._on_settings_changed)
         v.addWidget(self._visual_style_combo)
@@ -400,6 +401,14 @@ class CISModePanel(QWidget):
             self._visual_style_combo.blockSignals(False)
         if "cis_illustration_mode" in settings:
             self.set_illustration_mode(str(settings["cis_illustration_mode"] or "pil"))
+        if "cis_scene_density" in settings:
+            target_den = str(settings["cis_scene_density"] or "balanced")
+            self._density_combo.blockSignals(True)
+            for i in range(self._density_combo.count()):
+                if self._density_combo.itemData(i) == target_den:
+                    self._density_combo.setCurrentIndex(i)
+                    break
+            self._density_combo.blockSignals(False)
         if "cis_auto_speed" in settings:
             self.set_auto_speed(bool(settings["cis_auto_speed"]))
         if "cis_enable_cta" in settings:

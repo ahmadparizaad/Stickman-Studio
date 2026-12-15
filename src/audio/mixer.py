@@ -39,14 +39,15 @@ class AudioMixer:
     def mix_audio(
         self,
         voice_path: str,
-        music_path: Optional[str],
-        sfx_events: list[dict],
-        output_path: str,
+        music_path: Optional[str] = None,
+        sfx_events: Optional[list[dict]] = None,
+        output_path: str = "",
         voice_volume: float = 1.0,
         music_volume: float = 0.3,
         sfx_volume: float = 0.7,
         fade_in: float = 0.5,
         fade_out: float = 0.5,
+        sfx_path: Optional[str] = None,
     ) -> bool:
         """
         Mix voice narration, optional background music, and timed SFX into one file.
@@ -62,13 +63,24 @@ class AudioMixer:
         sfx_volume   : default linear gain for SFX (overridden per-event by event["volume"])
         fade_in      : fade-in duration (seconds) applied to entire output
         fade_out     : fade-out duration (seconds) applied to entire output
+        sfx_path     : optional pre-rendered SFX track mixed from t=0.0
         """
-        if not os.path.exists(voice_path):
+        if not voice_path or not os.path.exists(voice_path):
             logger.error("Voice file not found: %s", voice_path)
+            return False
+        if not output_path:
+            logger.error("mix_audio called with empty output_path")
             return False
 
         try:
             total_duration = self.get_duration(voice_path)
+            if total_duration <= 0.0:
+                logger.error("Voice file has zero duration: %s", voice_path)
+                return False
+
+            out_dir = os.path.dirname(os.path.abspath(output_path))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
 
             # ---- Build input list and filter graph ----
             inputs: list[str] = ["-i", voice_path]
@@ -100,20 +112,26 @@ class AudioMixer:
                 mix_labels.append("[music]")
                 stream_idx += 1
 
-            # SFX streams
-            for ev_idx, event in enumerate(sfx_events):
-                sfx_path = event.get("path", "")
-                if not sfx_path or not os.path.exists(sfx_path):
-                    logger.warning("SFX file missing, skipping: %s", sfx_path)
+            # SFX streams (support both timed events list and optional pre-baked sfx_path)
+            combined_events = list(sfx_events or [])
+            if sfx_path:
+                combined_events.append({"path": sfx_path, "time": 0.0, "volume": sfx_volume})
+
+            for ev_idx, event in enumerate(combined_events):
+                ev_path = event.get("path", "")
+                if not ev_path or not os.path.exists(ev_path):
+                    logger.warning("SFX file missing, skipping: %s", ev_path)
                     continue
-                ev_time = float(event.get("time", 0.0))
+                ev_time = max(0.0, float(event.get("time", 0.0)))
                 ev_vol = float(event.get("volume", sfx_volume))
                 label = f"sfx{ev_idx}"
-                inputs += ["-i", sfx_path]
+                inputs += ["-i", ev_path]
+                delay_ms = int(round(ev_time * 1000))
+                delay_filter = f"adelay={delay_ms}|{delay_ms}," if delay_ms > 0 else ""
                 filter_parts.append(
                     f"[{stream_idx}:a]"
                     f"volume={ev_vol:.4f},"
-                    f"adelay={int(ev_time * 1000)}|{int(ev_time * 1000)},"
+                    f"{delay_filter}"
                     f"apad=whole_dur={total_duration:.4f}"
                     f"[{label}]"
                 )
@@ -129,11 +147,13 @@ class AudioMixer:
                 f"alimiter=limit=0.92:attack=7:release=100:asc=1[mixed]"
             )
 
-            # Apply fade in/out to the final mix
+            # Clamp fade windows so very short clips never self-mute
+            eff_fade_in = min(max(0.0, float(fade_in)), total_duration * 0.45)
+            eff_fade_out = min(max(0.0, float(fade_out)), total_duration * 0.45)
             filter_parts.append(
                 f"[mixed]"
-                f"afade=t=in:st=0:d={fade_in:.4f},"
-                f"afade=t=out:st={max(0.0, total_duration - fade_out):.4f}:d={fade_out:.4f}"
+                f"afade=t=in:st=0:d={eff_fade_in:.4f},"
+                f"afade=t=out:st={max(0.0, total_duration - eff_fade_out):.4f}:d={eff_fade_out:.4f}"
                 f"[out]"
             )
 
@@ -184,8 +204,8 @@ class AudioMixer:
             ) as fh:
                 list_path = fh.name
                 for p in valid:
-                    # FFmpeg concat list requires forward slashes and escaped apostrophes
-                    safe = p.replace("\\", "/").replace("'", r"\'")
+                    # FFmpeg concat demuxer requires '\\'' (close-quote, escaped quote, open-quote)
+                    safe = p.replace("\\", "/").replace("'", "'\\''")
                     fh.write(f"file '{safe}'\n")
 
             cmd = [
@@ -224,6 +244,7 @@ class AudioMixer:
                 capture_output=True,
                 text=True,
                 timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode == 0:
                 return float(result.stdout.strip())
@@ -368,6 +389,10 @@ class AudioMixer:
 
     def pad_audio_to_duration(self, input_path: str, output_path: str, target_duration: float) -> bool:
         """Extend or trim *input_path* so the output is exactly *target_duration* seconds."""
+        if target_duration <= 0.0:
+            logger.error("pad_audio_to_duration: invalid target_duration=%.3f", target_duration)
+            return False
+
         current_dur = self.get_duration(input_path)
         sr = self.get_sample_rate(input_path)
         if abs(current_dur - target_duration) < 0.04:
@@ -380,6 +405,16 @@ class AudioMixer:
                     return False
             return True
 
+        same_file = os.path.abspath(input_path) == os.path.abspath(output_path)
+        dest_path = output_path
+        tmp_path: Optional[str] = None
+        if same_file:
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=".pad_", suffix=".wav", dir=os.path.dirname(os.path.abspath(output_path))
+            )
+            os.close(fd)
+            dest_path = tmp_path
+
         if current_dur < target_duration:
             pad_secs = max(0.01, target_duration - current_dur)
             cmd = [
@@ -390,7 +425,7 @@ class AudioMixer:
                 "-c:a", "pcm_s16le",
                 "-ar", str(sr),
                 "-ac", "1",
-                output_path,
+                dest_path,
             ]
         else:
             cmd = [
@@ -400,9 +435,21 @@ class AudioMixer:
                 "-c:a", "pcm_s16le",
                 "-ar", str(sr),
                 "-ac", "1",
-                output_path,
+                dest_path,
             ]
-        return self._run(cmd, f"pad_audio {current_dur:.1f}s→{target_duration:.1f}s")
+
+        try:
+            ok = self._run(cmd, f"pad_audio {current_dur:.1f}s→{target_duration:.1f}s")
+            if ok and tmp_path:
+                os.replace(tmp_path, output_path)
+                tmp_path = None
+            return ok
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # Internal helpers

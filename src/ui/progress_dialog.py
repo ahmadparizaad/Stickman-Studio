@@ -105,13 +105,13 @@ class ProgressDialog(QDialog):
         self.setModal(True)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
         self.setStyleSheet(
-            "QDialog { background: #1a1a2e; color: #e8e8e8; }"
-            "QLabel { color: #e8e8e8; background: transparent; }"
-            "QPushButton { background: #0f3460; color: white; border: none; border-radius: 6px; padding: 8px 16px; }"
-            "QPushButton:hover { background: #1a4a8a; }"
-            "QProgressBar { background: #0d1b2a; border: none; border-radius: 4px; height: 10px; }"
-            "QProgressBar::chunk { background: #e94560; border-radius: 4px; }"
-            "QPlainTextEdit { background: #0d1b2a; color: #c0c0c0; border: 1px solid #0f3460; border-radius: 4px; font-family: Consolas; font-size: 11px; }"
+            "QDialog { background: #0A0E17; color: #F1F5F9; }"
+            "QLabel { color: #F1F5F9; background: transparent; }"
+            "QPushButton { background: #141D2C; color: #F1F5F9; border: 1px solid #24334C; border-radius: 6px; padding: 8px 16px; }"
+            "QPushButton:hover { background: #1E293B; border-color: #7C3AED; }"
+            "QProgressBar { background: #131824; border: 1px solid #1E2B45; border-radius: 5px; height: 12px; }"
+            "QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #7C3AED, stop:1 #06B6D4); border-radius: 4px; }"
+            "QPlainTextEdit { background: #0D1424; color: #CBD5E1; border: 1px solid #1E2B45; border-radius: 6px; font-family: Consolas; font-size: 11px; }"
             "QScrollArea { border: none; }"
         )
 
@@ -119,6 +119,7 @@ class ProgressDialog(QDialog):
         self._spinner_tick: int = 0
         self._stage_rows: dict[str, StageRow] = {}
         self._cancellable: bool = True
+        self._is_finished: bool = False
 
         self._setup_ui()
         self._spinner_timer = QTimer(self)
@@ -135,7 +136,7 @@ class ProgressDialog(QDialog):
         self._stage_name_lbl = QLabel("Initialising…")
         self._stage_name_lbl.setAlignment(Qt.AlignCenter)
         self._stage_name_lbl.setFont(QFont("Segoe UI", 17, QFont.Bold))
-        self._stage_name_lbl.setStyleSheet("color: #e94560;")
+        self._stage_name_lbl.setStyleSheet("color: #A78BFA;")
         root.addWidget(self._stage_name_lbl)
 
         # Progress bar
@@ -149,7 +150,7 @@ class ProgressDialog(QDialog):
         # Separator
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
-        sep.setStyleSheet("border: 1px solid #0f3460;")
+        sep.setStyleSheet("border: 1px solid #1E2B45;")
         root.addWidget(sep)
 
         # Stage list
@@ -159,7 +160,7 @@ class ProgressDialog(QDialog):
         stage_scroll.setMaximumHeight(240)
 
         stage_container = QWidget()
-        stage_container.setStyleSheet("background: #16213e; border-radius: 8px;")
+        stage_container.setStyleSheet("background: #131824; border: 1px solid #1E2B45; border-radius: 8px;")
         stage_v = QVBoxLayout(stage_container)
         stage_v.setSpacing(2)
         stage_v.setContentsMargins(4, 4, 4, 4)
@@ -288,28 +289,32 @@ class ProgressDialog(QDialog):
 
     def mark_complete(self, success: bool, output_path: str = "") -> None:
         """Call when generation finishes."""
+        self._is_finished = True
         self._spinner_timer.stop()
-        self._progress_bar.setValue(100)
 
         if success:
+            self._progress_bar.setValue(100)
             self._stage_name_lbl.setText("✓ Complete!")
-            self._stage_name_lbl.setStyleSheet("color: #4CAF50; font-size: 20px; font-weight: bold;")
+            self._stage_name_lbl.setStyleSheet("color: #22C55E; font-size: 20px; font-weight: bold;")
             for row in self._stage_rows.values():
                 row.set_state("done")
             if output_path:
                 self.add_log(f"Output saved: {output_path}")
         else:
-            self._stage_name_lbl.setText("✗ Generation Failed")
-            self._stage_name_lbl.setStyleSheet("color: #e94560; font-size: 20px; font-weight: bold;")
-            # Mark current stage as error
+            self._stage_name_lbl.setText("✗ Generation Failed / Cancelled")
+            self._stage_name_lbl.setStyleSheet("color: #EF4444; font-size: 20px; font-weight: bold;")
+            self._progress_bar.setStyleSheet(
+                "QProgressBar { background: #131824; border: 1px solid #7F1D1D; border-radius: 5px; height: 12px; }"
+                "QProgressBar::chunk { background: #EF4444; border-radius: 4px; }"
+            )
             if 0 <= self._current_stage_index < len(STAGES):
                 self._stage_rows[STAGES[self._current_stage_index]].set_state("error")
 
         self._cancel_btn.setText("Close")
         self._cancel_btn.setEnabled(True)
         self._cancel_btn.setStyleSheet(
-            "QPushButton { background: #0f3460; color: white; border: none; border-radius: 6px; padding: 8px 20px; }"
-            "QPushButton:hover { background: #1a4a8a; }"
+            "QPushButton { background: #7C3AED; color: white; border: none; border-radius: 6px; padding: 8px 20px; font-weight: bold; }"
+            "QPushButton:hover { background: #8B5CF6; }"
         )
         # Reconnect close behaviour
         try:
@@ -317,3 +322,11 @@ class ProgressDialog(QDialog):
         except RuntimeError:
             pass
         self._cancel_btn.clicked.connect(self.accept)
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if not self._is_finished:
+            if self._cancellable:
+                self._on_cancel()
+            event.ignore()
+            return
+        super().closeEvent(event)

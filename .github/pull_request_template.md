@@ -9,6 +9,7 @@ Briefly describe the changes made in this Pull Request.
 
 ## Verification & Testing
 Describe how you tested these changes:
+- [ ] Ran `python -m unittest discover -s tests -v` (with `QT_QPA_PLATFORM=offscreen` if headless)
 - [ ] Ran `health_check.bat`
 - [ ] Generated a test video in Mode 1 (Moving Stickman)
 - [ ] Generated a test video in Mode 2 (Cinematic Illustrated)

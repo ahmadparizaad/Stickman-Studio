@@ -70,6 +70,10 @@ class SceneComposer:
         fps: int = 24,
         style_variant: Optional[str] = None,
         use_lcm: bool = False,
+        max_render_ram_gb: int = 3,
+        enable_editor_badge: bool = False,
+        speech_envelope: Optional[list[float]] = None,
+        brand_kit: Optional[dict[str, Any]] = None,
     ) -> None:
         self.style = style
         self.style_variant = style_variant
@@ -77,22 +81,38 @@ class SceneComposer:
         self.height = height
         self.fps = fps
         self.use_lcm = use_lcm
+        self.enable_editor_badge = bool(enable_editor_badge)
+        self.speech_envelope: list[float] = list(speech_envelope or [])
+        self.brand_kit: dict[str, Any] = dict(brand_kit or {})
 
+        AssetLibrary.configure_ram_budget(max_render_ram_gb)
         self.pack, self.sp = resolve_style_pack(style, style_variant)
         if use_lcm:
             self.sp["use_lcm"] = True
         self.renderer = StickmanRenderer(self.pack.id, variant=self.sp.get("variant"))
         self.assets = AssetLibrary(self.sp)
         self._scanline_cache: Optional[Image.Image] = None
+        self._wash_cache: dict[tuple[int, int, str], Image.Image] = {}
+
+    @staticmethod
+    def clear_caches() -> None:
+        """Clear global frame/asset caches to release memory cleanly after render jobs."""
+        SceneComposer._VIGNETTE_CACHE.clear()
+        AssetLibrary.clear_caches()
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
-    def compose_scene(self, scene: dict, duration: float) -> list[Image.Image]:
-        return list(self.compose_scene_stream(scene, duration))
+    def compose_scene(self, scene: dict, duration: float, global_start_frame: int = 0) -> list[Image.Image]:
+        return list(self.compose_scene_stream(scene, duration, global_start_frame=global_start_frame))
 
-    def compose_scene_stream(self, scene: dict, duration: float) -> Iterator[Image.Image]:
+    def compose_scene_stream(
+        self,
+        scene: dict,
+        duration: float,
+        global_start_frame: int = 0,
+    ) -> Iterator[Image.Image]:
         """Stream frames in O(1) memory with style-coherent scenery, actors & FX."""
         # Dynamic Auto / Chameleon Adaptive: synthesize or select bespoke per-scene style
         if self.style in ("auto", "s14_chameleon_adaptive"):
@@ -223,7 +243,7 @@ class SceneComposer:
                 # 2. Characters (2x supersampled sprite AA, style outfits & expressions)
                 for idx_c, (char, (px, py, scale, facing, joints)) in enumerate(zip(characters, char_joints_list)):
                     act_u = str(char.get("action", "STAND")).upper()
-                    if act_u in ("SIT", "READ", "WRITE") and self.pack.id != "a3_prehistoric_cave":
+                    if act_u in ("SIT", "READ", "WRITE") and self.pack.primary_outfit != "hide_tunic":
                         # Auto-support any sitting character with a crisp chair right under hips (except stone-age cave floor)
                         cw = max(36, int(38 * scale))
                         ch = max(46, int(60 * scale))
@@ -257,6 +277,14 @@ class SceneComposer:
                     else:
                         gaze_tgt = None
 
+                    env_idx = global_start_frame + f
+                    mouth_lvl: Optional[float] = None
+                    if self.speech_envelope:
+                        if 0 <= env_idx < len(self.speech_envelope):
+                            mouth_lvl = self.speech_envelope[env_idx]
+                        elif env_idx >= len(self.speech_envelope):
+                            mouth_lvl = 0.0
+
                     self.renderer.render_character_on_frame(
                         img,
                         int(px),
@@ -273,6 +301,7 @@ class SceneComposer:
                         outfit_override=eff_outfit,
                         char_index=1 if is_fem else idx_c,
                         gaze_target=gaze_tgt,
+                        mouth_openness=mouth_lvl,
                     )
 
                     # Held object attached cleanly to active hand + arc transfer for GIVE->RECEIVE
@@ -364,9 +393,13 @@ class SceneComposer:
             # 4. Style-native dynamic atmosphere + lighting overlays (A3, A4, A6, B3, B4)
             img = self._apply_style_atmosphere(img, time_sec, t, scene_id, emotion=scene.get("emotion", ""))
 
-            # 5. Atmosphere and Lighting Overlays (clean, uncluttered - top headline banners disabled)
+            # 5. Atmosphere, optional Editor Badge, and Creator Brand Watermark
             if self.sp.get("presenter_pip"):
                 self._draw_presenter_pip(img, time_sec, scene.get("emotion", "HAPPY"))
+            if self.enable_editor_badge and isinstance(scene.get("editor_badge"), dict):
+                self._draw_kinetic_editor_badge(img, scene["editor_badge"], t, scene_id)
+            if self.brand_kit.get("watermark_enabled") and str(self.brand_kit.get("handle", "")).strip():
+                self._draw_brand_watermark(img, res_scale)
 
             # 6. Extra scene effects (Cinematic overlays)
             for eff in effects:
@@ -1110,9 +1143,11 @@ class SceneComposer:
         emotion: str = "",
     ) -> Image.Image:
         sid = self.pack.id
+        light = str(self.sp.get("lighting_mode", "clean"))
+        tech = str(self.sp.get("line_technique", "crisp"))
         w, h = frame.size
 
-        if sid == "a3_prehistoric_cave":
+        if self.sp.get("primary_outfit") == "hide_tunic" or sid == "a3_prehistoric_cave":
             # Rising campfire spark embers
             ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             d = ImageDraw.Draw(ov)
@@ -1121,9 +1156,9 @@ class SceneComposer:
                 ey = int(h * 0.75 - ((time_sec * 55 + i * 73) % (h * 0.45)))
                 er = max(2, min(w, h) // 180)
                 d.ellipse([ex - er, ey - er, ex + er, ey + er], fill=(251, 146, 60, 175))
-            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+            frame = Image.alpha_composite(frame, ov) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), ov)
 
-        elif sid == "a4_cozy_storytelling":
+        elif light in ("warm_rays", "golden_hour") or sid in ("s7_ghibli_watercolor", "s13_cinematic_storyteller", "a4_cozy_storytelling"):
             # Soft warm drifting sunlight dust motes
             ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             d = ImageDraw.Draw(ov)
@@ -1132,18 +1167,18 @@ class SceneComposer:
                 my = int((h * ((i * 43) % 80) / 100.0 - time_sec * 14) % int(h * 0.75))
                 mr = max(2, min(w, h) // 190)
                 d.ellipse([mx - mr, my - mr, mx + mr, my + mr], fill=(255, 251, 235, 110))
-            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+            frame = Image.alpha_composite(frame, ov) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), ov)
 
-        elif sid == "a6_amber_noir":
+        elif light == "amber_noir" or tech == "noir_rim" or sid in ("s5_dark_gold_wealth", "s12_cinematic_noir", "a6_amber_noir"):
             # Diagonal Venetian blind shadow slats + warm amber edge glow
             ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             d = ImageDraw.Draw(ov)
             step = max(24, h // 18)
             for sy in range(0, int(h * 0.58), step):
                 d.polygon([(0, sy), (w, sy + int(h * 0.09)), (w, sy + int(h * 0.09) + step // 3), (0, sy + step // 3)], fill=(8, 6, 16, 42))
-            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+            frame = Image.alpha_composite(frame, ov) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), ov)
 
-        elif sid == "b3_retro_tv":
+        elif bool(self.sp.get("scanlines")) or tech == "glowing_crt" or sid in ("s2_cyberpunk_neon", "s9_retro_arcade", "b3_retro_tv"):
             # Crisp CRT horizontal scanlines + glossy rounded TV corner bezel + CH indicator
             if self._scanline_cache is None or self._scanline_cache.size != (w, h):
                 sl = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -1151,18 +1186,15 @@ class SceneComposer:
                 gap = max(3, h // 220)
                 for yy in range(0, h, gap * 2):
                     sd.line([(0, yy), (w, yy)], fill=(0, 0, 0, 58), width=max(1, gap // 2))
-                # Corner CRT phosphor shadow frame
                 bw = max(6, min(w, h) // 65)
                 sd.rounded_rectangle([bw, bw, w - bw, h - bw], radius=max(18, min(w, h) // 14), outline=(0, 0, 0, 170), width=bw * 2)
                 self._scanline_cache = sl
-            frame = Image.alpha_composite(frame.convert("RGBA"), self._scanline_cache)
-            # Subtle CRT green/cyan corner channel stamp
-            if (int(time_sec * 2) % 2) == 0 or True:
-                cd = ImageDraw.Draw(frame)
-                ch_font = _load_ui_font(max(12, min(w, h) // 36), bold=True)
-                cd.text((int(w * 0.08), int(h * 0.07)), f"CH {scene_id:02d}", fill=(45, 212, 191, 210), font=ch_font)
+            frame = Image.alpha_composite(frame, self._scanline_cache) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), self._scanline_cache)
+            cd = ImageDraw.Draw(frame)
+            ch_font = _load_ui_font(max(12, min(w, h) // 36), bold=True)
+            cd.text((int(w * 0.08), int(h * 0.07)), f"CH {scene_id:02d}", fill=(45, 212, 191, 210), font=ch_font)
 
-        elif sid == "b4_survival_thriller":
+        elif sid == "b4_survival_thriller" or ((emotion or "").upper() in ("FEAR", "DANGER") and self.pack.is_dark):
             # Diagonal driving storm rain streaks + occasional lightning pulse
             ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             d = ImageDraw.Draw(ov)
@@ -1171,29 +1203,34 @@ class SceneComposer:
                 rx = int(((i * 97 + rain_speed * 0.35) % (w + 40)) - 20)
                 ry = int(((i * 131 + rain_speed) % (h + 60)) - 30)
                 d.line([(rx, ry), (rx - 8, ry + 26)], fill=(148, 163, 184, 85), width=max(1, min(w, h) // 360))
-            # Dramatic distant lightning flash beat early in scene
             if 0.08 < t < 0.14 or 0.62 < t < 0.66:
                 d.rectangle([0, 0, w, h], fill=(226, 232, 240, 38))
-            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+            frame = Image.alpha_composite(frame, ov) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), ov)
 
         vignette_s = float(self.sp.get("vignette_strength", 0.0))
         if vignette_s > 0.05:
             frame = self._add_vignette(frame, vignette_s)
 
-        # Adaptive Mood Lighting & Emotional Color Grading
+        # Adaptive Mood Lighting & Emotional Color Grading (cached wash avoids 700+ image allocs/clip)
         emo_u = (emotion or "").upper()
+        wash_rgba = None
         if emo_u in ("TRIUMPH", "HAPPY", "JOY", "EXCITED", "CONFIDENT"):
-            wash = Image.new("RGBA", (w, h), (255, 195, 75, 15))
-            frame = Image.alpha_composite(frame.convert("RGBA"), wash)
+            wash_rgba = (255, 195, 75, 15)
         elif emo_u in ("SAD", "STRESSED", "STRUGGLE", "DEPRESSED", "FEAR", "TIRED"):
-            wash = Image.new("RGBA", (w, h), (15, 23, 42, 22))
-            frame = Image.alpha_composite(frame.convert("RGBA"), wash)
+            wash_rgba = (15, 23, 42, 22)
         elif emo_u in ("SHOCK", "WARNING", "ALERT", "ANGRY", "DANGER"):
-            wash = Image.new("RGBA", (w, h), (239, 68, 68, 18))
-            frame = Image.alpha_composite(frame.convert("RGBA"), wash)
+            wash_rgba = (239, 68, 68, 18)
         elif emo_u in ("CALM", "STOIC", "CONTEMPLATIVE", "ZEN"):
-            wash = Image.new("RGBA", (w, h), (16, 185, 129, 12))
-            frame = Image.alpha_composite(frame.convert("RGBA"), wash)
+            wash_rgba = (16, 185, 129, 12)
+        if wash_rgba is not None:
+            wkey = (w, h, emo_u)
+            wash = self._wash_cache.get(wkey)
+            if wash is None:
+                if len(self._wash_cache) >= 8:
+                    self._wash_cache.clear()
+                wash = Image.new("RGBA", (w, h), wash_rgba)
+                self._wash_cache[wkey] = wash
+            frame = Image.alpha_composite(frame, wash) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), wash)
 
         return frame
 
@@ -1678,7 +1715,35 @@ class SceneComposer:
             if len(SceneComposer._VIGNETTE_CACHE) > 16:
                 SceneComposer._VIGNETTE_CACHE.clear()
             SceneComposer._VIGNETTE_CACHE[key] = vignette
-        return Image.alpha_composite(frame.convert("RGBA"), vignette)
+        return Image.alpha_composite(frame, vignette) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), vignette)
+
+    def _draw_brand_watermark(self, frame: Image.Image, res_scale: float) -> None:
+        """Draw creator handle/brand badge in the safe upper-right corner."""
+        handle = str(self.brand_kit.get("handle", "")).strip()
+        if not handle:
+            return
+        w, h = frame.size
+        alpha = max(40, min(240, int(float(self.brand_kit.get("watermark_opacity", 0.65)) * 255)))
+        primary = str(self.brand_kit.get("primary_color", "#7C3AED"))
+        pr, pg, pb, _ = _hex_to_rgba(primary)
+        font = _load_ui_font(max(12, int(15 * res_scale)), bold=True)
+        ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        tb = d.textbbox((0, 0), handle, font=font)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        pad_x = max(10, int(12 * res_scale))
+        pad_y = max(5, int(6 * res_scale))
+        mx = int(w * 0.94) - tw - pad_x * 2
+        my = int(h * 0.05)
+        d.rounded_rectangle(
+            [mx, my, mx + tw + pad_x * 2, my + th + pad_y * 2],
+            radius=max(8, int(10 * res_scale)),
+            fill=(15, 23, 42, int(alpha * 0.85)),
+            outline=(pr, pg, pb, alpha),
+            width=max(1, int(1.5 * res_scale)),
+        )
+        d.text((mx + pad_x, my + pad_y - tb[1]), handle, fill=(248, 250, 252, min(255, alpha + 30)), font=font)
+        frame.alpha_composite(ov)
 
     def _add_emphasis_effect(self, frame: Image.Image, effect: str, t: float = 0.5, f: int = 0) -> Image.Image:
         if effect == "VIGNETTE":

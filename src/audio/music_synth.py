@@ -75,16 +75,25 @@ class MusicSynth:
             return self.add_silence(duration, output_path)
 
         generator_map = {
-            "calm":         self._generate_calm,
-            "dark_ambient": self._generate_dark_ambient,
-            "emotional":    self._generate_emotional,
-            "tension":      self._generate_tension,
-            "energetic":    self._generate_energetic,
-            "tribal":       self._generate_tribal,
-            "feudal":       self._generate_feudal,
-            "lofi":         self._generate_lofi,
-            "noir_jazz":    self._generate_noir_jazz,
+            "calm":            self._generate_calm,
+            "dark_ambient":    self._generate_dark_ambient,
+            "emotional":       self._generate_emotional,
+            "tension":         self._generate_tension,
+            "energetic":       self._generate_energetic,
+            "tribal":          self._generate_tribal,
+            "feudal":          self._generate_feudal,
+            "lofi":            self._generate_lofi,
+            "noir_jazz":       self._generate_noir_jazz,
+            # Style-pack music aliases resolved directly to native synthesis curves
+            "dramatic":        self._generate_tension,
+            "cozy":            self._generate_lofi,
+            "cinematic_story": self._generate_emotional,
+            "epic_hype":       self._generate_energetic,
         }
+
+        if duration <= 0.0:
+            logger.error("generate_music called with non-positive duration: %.3f", duration)
+            return False
 
         generator = generator_map.get(style)
         if generator is None:
@@ -92,6 +101,9 @@ class MusicSynth:
             generator = self._generate_calm
 
         try:
+            out_dir = os.path.dirname(os.path.abspath(output_path))
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
             signal = generator(duration)
             signal = self._normalize(signal)
             self._save_wav(signal, output_path)
@@ -504,6 +516,8 @@ class MusicSynth:
         """Very simple comb-filter reverb (single delay line)."""
         delay_samps = int(delay_ms * 0.001 * self.sample_rate)
         n = self._buf_len(signal)
+        if delay_samps <= 0 or delay_samps >= n:
+            return signal
 
         if _NP:
             sig = np.asarray(signal, dtype=np.float32)

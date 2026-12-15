@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from utils.security_utils import normalize_http_url
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -66,17 +68,28 @@ class LLMManager:
     """
 
     def __init__(self, base_url: str = "http://localhost:11434") -> None:
-        self.base_url = base_url.rstrip("/")
+        self.set_base_url(base_url)
         self._session = requests.Session()
         self._session.headers.update({"Content-Type": "application/json"})
         self._active_model: Optional[str] = None
         self.default_model: Optional[str] = None
+        self.default_temperature: float = 0.7
         self.context_window: int = 2048
         self._last_used_model: Optional[str] = None
         self._last_benchmark: dict = {}
         self._lock = threading.Lock()
         self._ollama_cached_ok: Optional[bool] = None
         self._ollama_checked_at: float = 0.0
+
+    def set_base_url(self, base_url: str) -> str:
+        """Validate and normalize Ollama HTTP base URL (mapping localhost -> 127.0.0.1)."""
+        try:
+            self.base_url = normalize_http_url(base_url)
+        except ValueError as exc:
+            logger.warning("Invalid Ollama URL '%s' (%s); defaulting to http://127.0.0.1:11434", base_url, exc)
+            self.base_url = "http://127.0.0.1:11434"
+        self._ollama_cached_ok = None
+        return self.base_url
 
     # ------------------------------------------------------------------
     # Connectivity
@@ -101,7 +114,7 @@ class LLMManager:
             with socket.create_connection((probe_host, port), timeout=0.25):
                 pass
             resp = self._session.get(
-                f"{self.base_url.replace('localhost', '127.0.0.1')}/",
+                f"{self.base_url}/",
                 timeout=1.2,
             )
             ok = resp.status_code < 500
@@ -290,7 +303,7 @@ class LLMManager:
         if self.check_ollama_running():
             try:
                 resp = self._session.get(
-                    f"{self.base_url.replace('localhost', '127.0.0.1')}/api/ps",
+                    f"{self.base_url}/api/ps",
                     timeout=1.5,
                 )
                 if resp.ok:
@@ -468,7 +481,7 @@ class LLMManager:
         prompt: str,
         model: Optional[str] = None,
         max_tokens: int = 2048,
-        temperature: float = 0.7,
+        temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
     ) -> str:
         """
@@ -479,6 +492,7 @@ class LLMManager:
             model = self.default_model or self.get_recommended_model()
 
         ctx = max(512, min(4096, int(num_ctx or self.context_window or 2048)))
+        eff_temp = max(0.0, min(2.0, float(self.default_temperature if temperature is None else temperature)))
         payload = {
             "model":   model,
             "prompt":  prompt,
@@ -486,7 +500,7 @@ class LLMManager:
             "options": {
                 "num_ctx":     ctx,
                 "num_predict": max_tokens,
-                "temperature": temperature,
+                "temperature": eff_temp,
             },
         }
 

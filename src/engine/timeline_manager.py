@@ -375,7 +375,14 @@ class CentralTimelineManager:
         audio_codec = ""
 
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             info = json.loads(res.stdout)
             for st in info.get("streams", []):
                 if st.get("codec_type") == "video":

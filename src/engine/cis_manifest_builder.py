@@ -554,9 +554,15 @@ def _animate_sprite(
     elif anim == "tilt_pivot":
         cx, cy = init_cx, init_cy
         anchor = tuple(spec.get("anchor", [0.5, 0.5]))
-        ang0 = float(spec.get("ang0", 0.0))
-        ang_mid = float(spec.get("ang_mid", ang0))
-        ang1 = float(spec.get("ang1", 0.3))
+        angles_list = spec.get("angles")
+        if isinstance(angles_list, (list, tuple)) and len(angles_list) >= 2:
+            ang0 = float(angles_list[0])
+            ang_mid = float(angles_list[len(angles_list) // 2])
+            ang1 = float(angles_list[-1])
+        else:
+            ang0 = float(spec.get("ang0", 0.0))
+            ang_mid = float(spec.get("ang_mid", ang0))
+            ang1 = float(spec.get("ang1", 0.3))
         # Stagger domino wave naturally when multiple dom1..dom4 appear
         t_delay = 0.0
         if sp_name.startswith("dom") and sp_name[-1:].isdigit():
@@ -1055,13 +1061,19 @@ def build_manifest(
     aspect_ratio: str = "9:16",
     music_gain: float = 0.12,
     contains_sfx: bool = False,
+    resolution: str = "1080p",
 ) -> str:
     """Build valid multi-style (B1/B2/B3), multi-sprite choreographed project.json."""
     out_dir = Path(output_project_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    width = 1920 if aspect_ratio == "16:9" else 1080
-    height = 1080 if aspect_ratio == "16:9" else 1920
+    is_720 = "720" in str(resolution or "").lower()
+    if aspect_ratio == "16:9":
+        width, height = (1280, 720) if is_720 else (1920, 1080)
+    elif aspect_ratio == "1:1":
+        width, height = (720, 720) if is_720 else (1080, 1080)
+    else:
+        width, height = (720, 1280) if is_720 else (1080, 1920)
     plane_w = 1280
     plane_h = 1280.0 * height / width
 
@@ -1106,8 +1118,11 @@ def build_manifest(
             t += d
 
     shots: list[dict] = []
+    padded_pngs = list(scene_png_paths or [])
+    if len(padded_pngs) < len(scenes):
+        padded_pngs.extend([""] * (len(scenes) - len(padded_pngs)))
     current_shot_start = 0.0
-    for i, (sc, png, _, dur) in enumerate(zip(scenes, scene_png_paths, scene_starts, durations)):
+    for i, (sc, png, _, dur) in enumerate(zip(scenes, padded_pngs[:len(scenes)], scene_starts, durations)):
         shot_start = round(current_shot_start, 3)
         if i == len(scenes) - 1:
             end = round(narration_duration, 3)
@@ -1179,8 +1194,8 @@ def build_manifest(
         }
 
     manifest_path = out_dir / "project.json"
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    from utils.security_utils import atomic_write_json
+    atomic_write_json(manifest_path, manifest)
 
     logger.info(
         "Built %s project.json at %s (%d shots, %d captions)",

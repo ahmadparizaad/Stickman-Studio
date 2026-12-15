@@ -55,6 +55,11 @@ def _hex_to_rgba(hex_str: str, alpha: int = 255) -> tuple[int, int, int, int]:
     return (r, g, b, alpha)
 
 
+def _is_dark_hex(hex_str: str) -> bool:
+    r, g, b = _hex_to_rgb(hex_str)
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128.0
+
+
 def _lighten(hex_color: str, factor: float = 0.3) -> str:
     r, g, b = _hex_to_rgb(hex_color)
     r = int(min(255, r + (255 - r) * factor))
@@ -223,7 +228,17 @@ class AIBackgroundEngine:
         acc = style_params.get("accent", "#E94560")
         acc2 = style_params.get("accent_secondary", "#38BDF8")
         lw = max(2, int(float(style_params.get("line_width", 3.5)) * (w / 720.0)))
-        is_dark = ("dark" in style_id.lower()) or ("b3" in style_id.lower()) or ("b4" in style_id.lower()) or bool(style_params.get("is_dark", False))
+        bg_hex = str(style_params.get("bg", ""))
+        is_dark = (
+            bool(style_params.get("is_dark", False))
+            or _is_dark_hex(bg_hex)
+            or ("dark" in style_id.lower())
+            or ("noir" in style_id.lower())
+            or ("cyber" in style_id.lower())
+            or ("arcade" in style_id.lower())
+            or ("chalkboard" in style_id.lower())
+            or ("blueprint" in style_id.lower())
+        )
 
         seed_int = int(hashlib.md5(f"{text}:{scene_idx}:{style_id}".encode("utf-8")).hexdigest()[:8], 16)
         rng = random.Random(seed_int)
@@ -514,6 +529,103 @@ class AIBackgroundEngine:
             lx = int(w * 0.30)
             draw.line([(lx, 0), (lx, floor_y - int(h * 0.32))], fill=fg, width=2)
             draw.polygon([(lx - 25, floor_y - int(h * 0.30)), (lx + 25, floor_y - int(h * 0.30)), (lx, floor_y - int(h * 0.33))], fill=acc, outline=fg)
+        elif "SUBMARINE" in horizon_type:
+            # Conning hull curve + circular riveted viewports + radar sweep gauge + periscope
+            hull_y = floor_y - int(h * 0.34)
+            draw.rounded_rectangle([int(w * 0.04), hull_y, int(w * 0.96), floor_y], radius=24, fill="#0F172A" if is_dark else "#CBD5E1", outline=fg, width=lw)
+            for px in (int(w * 0.24), int(w * 0.50), int(w * 0.76)):
+                py = hull_y + int(h * 0.16)
+                pr = max(18, min(w, h) // 20)
+                draw.ellipse([px - pr - 6, py - pr - 6, px + pr + 6, py + pr + 6], fill="#334155", outline=fg, width=2)
+                draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill="#0284C7" if px != int(w * 0.50) else "#0F172A", outline=acc2, width=2)
+            rcx, rcy = int(w * 0.50), hull_y + int(h * 0.16)
+            draw.line([(rcx, rcy), (rcx + 14, rcy - 10)], fill="#22C55E", width=2)
+        elif "HIGHWAY" in horizon_type:
+            # Guardrails + distant horizon highway gantry
+            draw.line([(0, floor_y - 16), (w, floor_y - 16)], fill="#64748B", width=lw)
+            for px in range(int(w * 0.05), w, max(42, w // 12)):
+                draw.line([(px, floor_y - 18), (px, floor_y)], fill=fg, width=2)
+            gx0, gx1 = int(w * 0.22), int(w * 0.78)
+            gy = floor_y - int(h * 0.24)
+            draw.line([(gx0, floor_y), (gx0, gy)], fill=fg, width=lw)
+            draw.line([(gx1, floor_y), (gx1, gy)], fill=fg, width=lw)
+            draw.rectangle([gx0 - 10, gy, gx1 + 10, gy + int(h * 0.08)], fill="#065F46", outline=fg, width=2)
+        elif "ART_GALLERY" in horizon_type:
+            # Museum gallery wall frames with spotlights
+            for idx_f, fx in enumerate((int(w * 0.18), int(w * 0.50), int(w * 0.82))):
+                fw, fh = max(60, int(w * 0.18)), max(75, int(h * 0.20))
+                fy = floor_y - int(h * 0.28)
+                draw.rectangle([fx - fw // 2, fy - fh // 2, fx + fw // 2, fy + fh // 2], fill="#1E293B" if is_dark else "#FFFFFF", outline=acc if idx_f == 1 else fg, width=lw)
+                draw.rectangle([fx - fw // 3, fy - fh // 3, fx + fw // 3, fy + fh // 3], fill=acc if idx_f % 2 == 0 else acc2)
+                draw.polygon([(fx - 12, 0), (fx + 12, 0), (fx + fw // 2, fy - fh // 2), (fx - fw // 2, fy - fh // 2)], fill=(254, 240, 138, 28))
+        elif "AIRPORT" in horizon_type:
+            # Hangar silhouettes + air-traffic control tower + tail fin
+            draw.rectangle([int(w * 0.08), floor_y - int(h * 0.16), int(w * 0.44), floor_y], fill="#334155" if is_dark else "#E2E8F0", outline=fg, width=lw)
+            tx = int(w * 0.72)
+            draw.rectangle([tx - 14, floor_y - int(h * 0.36), tx + 14, floor_y], fill="#475569" if is_dark else "#CBD5E1", outline=fg, width=2)
+            draw.polygon([(tx - 32, floor_y - int(h * 0.36)), (tx + 32, floor_y - int(h * 0.36)), (tx + 24, floor_y - int(h * 0.42)), (tx - 24, floor_y - int(h * 0.42))], fill="#38BDF8" if is_dark else "#BAE6FD", outline=fg, width=2)
+            draw.polygon([(int(w * 0.52), floor_y - 10), (int(w * 0.58), floor_y - int(h * 0.14)), (int(w * 0.62), floor_y - 10)], fill=acc, outline=fg, width=2)
+        elif "COURTROOM" in horizon_type:
+            for px in (int(w * 0.14), int(w * 0.34), int(w * 0.66), int(w * 0.86)):
+                draw.rectangle([px - 12, int(h * 0.14), px + 12, floor_y], fill="#475569" if is_dark else "#E2E8F0", outline=fg, width=2)
+            draw.rectangle([int(w * 0.24), floor_y - int(h * 0.18), int(w * 0.76), floor_y], fill="#78350F" if is_dark else "#B45309", outline=fg, width=lw)
+        elif "FACTORY" in horizon_type:
+            n_saw = 4
+            sw = w // n_saw
+            top_y = floor_y - int(h * 0.28)
+            for si in range(n_saw):
+                sx = si * sw
+                draw.polygon([(sx, floor_y), (sx, top_y), (sx + sw, top_y + 42), (sx + sw, floor_y)], fill="#1E293B" if is_dark else "#CBD5E1", outline=fg, width=2)
+            for stx in (int(w * 0.76), int(w * 0.86)):
+                draw.rectangle([stx - 10, floor_y - int(h * 0.42), stx + 10, floor_y - int(h * 0.20)], fill="#475569", outline=fg, width=2)
+                draw.ellipse([stx - 18, floor_y - int(h * 0.48), stx + 14, floor_y - int(h * 0.42)], fill="#94A3B8")
+        elif "SUBWAY" in horizon_type:
+            draw.rectangle([0, int(h * 0.18), w, floor_y], fill="#0F172A" if is_dark else "#E2E8F0", outline=fg, width=2)
+            draw.rectangle([0, int(h * 0.34), w, int(h * 0.39)], fill=acc)
+            for cx in (int(w * 0.16), int(w * 0.50), int(w * 0.84)):
+                draw.rectangle([cx - 10, int(h * 0.14), cx + 10, floor_y], fill="#334155" if is_dark else "#94A3B8", outline=fg, width=2)
+        elif "KITCHEN" in horizon_type:
+            hx = w // 2
+            draw.polygon([(hx - 50, int(h * 0.12)), (hx + 50, int(h * 0.12)), (hx + 90, int(h * 0.32)), (hx - 90, int(h * 0.32))], fill="#475569" if is_dark else "#CBD5E1", outline=fg, width=lw)
+            draw.rectangle([int(w * 0.08), floor_y - int(h * 0.18), int(w * 0.92), floor_y], fill="#1E293B" if is_dark else "#F8FAFC", outline=fg, width=2)
+        elif "GARDEN" in horizon_type:
+            draw.arc([int(w * 0.08), int(h * 0.14), int(w * 0.92), floor_y + int(h * 0.25)], start=180, end=360, fill="#22C55E" if is_dark else "#15803D", width=lw)
+            for gx in (int(w * 0.20), int(w * 0.50), int(w * 0.80)):
+                draw.ellipse([gx - 34, floor_y - 54, gx + 34, floor_y], fill="#16A34A" if is_dark else "#4ADE80", outline=fg, width=1)
+        elif "GLACIER" in horizon_type:
+            pts = [(0, floor_y), (int(w * 0.16), floor_y - int(h * 0.30)), (int(w * 0.36), floor_y - int(h * 0.16)), (int(w * 0.58), floor_y - int(h * 0.38)), (int(w * 0.82), floor_y - int(h * 0.20)), (w, floor_y)]
+            draw.polygon(pts, fill="#0284C7" if is_dark else "#BAE6FD", outline="#E0F2FE" if is_dark else fg, width=2)
+        elif "CAVE" in horizon_type:
+            for sx in range(int(w * 0.08), w, max(60, w // 6)):
+                sh = rng.randint(int(h * 0.10), int(h * 0.22))
+                draw.polygon([(sx - 18, 0), (sx + 18, 0), (sx, sh)], fill="#1E293B" if is_dark else "#64748B", outline=fg, width=1)
+            for cx in (int(w * 0.22), int(w * 0.78)):
+                draw.polygon([(cx - 10, floor_y), (cx, floor_y - 55), (cx + 12, floor_y)], fill=acc2, outline=fg, width=2)
+        elif "VOLCANO" in horizon_type:
+            v_pts = [(0, floor_y), (int(w * 0.32), floor_y - int(h * 0.36)), (int(w * 0.68), floor_y - int(h * 0.36)), (w, floor_y)]
+            draw.polygon(v_pts, fill="#27272A" if is_dark else "#52525B", outline=fg, width=lw)
+            draw.polygon([(int(w * 0.38), floor_y - int(h * 0.36)), (int(w * 0.62), floor_y - int(h * 0.36)), (int(w * 0.52), floor_y - int(h * 0.18))], fill="#EF4444")
+        elif "CONSTRUCTION" in horizon_type:
+            mx = int(w * 0.24)
+            by = floor_y - int(h * 0.44)
+            draw.rectangle([mx - 10, by, mx + 10, floor_y], fill="#F59E0B", outline=fg, width=2)
+            draw.line([(mx - 40, by), (int(w * 0.88), by)], fill="#F59E0B", width=max(4, lw))
+            draw.line([(int(w * 0.78), by), (int(w * 0.78), floor_y - int(h * 0.22))], fill=fg, width=2)
+        elif "ALLEYWAY" in horizon_type:
+            draw.rectangle([0, int(h * 0.10), int(w * 0.22), floor_y], fill="#09090B" if is_dark else "#334155", outline=acc, width=2)
+            draw.rectangle([int(w * 0.78), int(h * 0.08), w, floor_y], fill="#09090B" if is_dark else "#334155", outline=acc2, width=2)
+            draw.arc([int(w * 0.20), int(h * 0.14), int(w * 0.80), int(h * 0.30)], start=10, end=170, fill=fg, width=2)
+            draw.rounded_rectangle([int(w * 0.18), int(h * 0.30), int(w * 0.32), int(h * 0.44)], radius=6, fill=acc, outline=fg, width=2)
+        elif "SOLAR_FARM" in horizon_type:
+            for si in range(5):
+                px = int(w * (0.08 + si * 0.18))
+                py = floor_y - int(h * 0.18)
+                draw.line([(px + 18, py + 12), (px + 18, floor_y)], fill=fg, width=3)
+                draw.polygon([(px, py + 16), (px + 42, py), (px + 68, py + 12), (px + 26, py + 28)], fill="#1D4ED8", outline="#93C5FD", width=2)
+        elif "CRYPT" in horizon_type:
+            for ax in (int(w * 0.25), int(w * 0.75)):
+                draw.chord([ax - 55, floor_y - int(h * 0.38), ax + 55, floor_y + 40], start=180, end=360, fill="#1E293B" if is_dark else "#64748B", outline=fg, width=lw)
+            draw.ellipse([w // 2 - 12, floor_y - int(h * 0.26), w // 2 + 12, floor_y - int(h * 0.20)], fill="#F59E0B")
         elif "BRIDGE" in horizon_type:
             tw_x1, tw_x2 = int(w * 0.25), int(w * 0.75)
             tw_top = floor_y - int(h * 0.42)
@@ -918,6 +1030,26 @@ class AIBackgroundEngine:
     def _grad(cls, draw: ImageDraw.ImageDraw, w: int, h: int, top: str, bottom: str) -> None:
         tr, tg, tb = _hex_to_rgb(top)
         br, bg, bb = _hex_to_rgb(bottom)
+        target_img = getattr(draw, "_image", None)
+        if target_img is not None and w > 0 and h > 0:
+            try:
+                rows = 256
+                strip = Image.new("RGBA", (1, rows))
+                pixels = [
+                    (
+                        int(tr + (br - tr) * (i / 255.0)),
+                        int(tg + (bg - tg) * (i / 255.0)),
+                        int(tb + (bb - tb) * (i / 255.0)),
+                        255,
+                    )
+                    for i in range(rows)
+                ]
+                strip.putdata(pixels)
+                grad = strip.resize((w, h), Image.Resampling.BILINEAR)
+                target_img.paste(grad if target_img.mode == "RGBA" else grad.convert(target_img.mode), (0, 0))
+                return
+            except Exception:
+                pass
         step = max(1, h // 120)
         for y in range(0, h, step):
             t = y / max(h - 1, 1)

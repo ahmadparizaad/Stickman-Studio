@@ -7,10 +7,10 @@ Thank you for your interest in contributing to **Stickman Studio**! Whether you 
 ## 🌟 How You Can Help
 
 1. **Add New Stickman Choreographies & Metaphors**:
-   - Check `src/animation/stickman.py` and `src/animation/cis_scene_illustrator.py`.
+   - Check `src/animation/stickman.py` and `src/engine/cis_scene_illustrator.py`.
    - Implement new visual actions (e.g., ladder climb, balance scale, chess puzzle, door opening).
 2. **Design New Aesthetic Style Packs**:
-   - Add new palettes, lighting, and textures into `src/styles/style_packs.py` or `src/styles/cis_auto_styles.py`.
+   - Add new palettes, lighting, and textures into `src/styles/style_packs.py` or `src/engine/cis_storyboard_planner.py`.
 3. **Audio & Voice Improvements**:
    - Integrate new offline neural voice models or SFX synthesis improvements.
 4. **Platform Compatibility & Performance**:
@@ -29,7 +29,13 @@ Thank you for your interest in contributing to **Stickman Studio**! Whether you 
    ```bash
    pip install -r requirements.txt
    ```
-3. **Run the Studio**:
+3. **Run static check & automated test suite**:
+   ```bash
+   python -m compileall -q src main.py tests
+   python -m unittest discover -s tests -v
+   ```
+   *(On headless CI/environments without a display server, set `QT_QPA_PLATFORM=offscreen`.)*
+4. **Run the Studio**:
    ```bash
    python main.py
    ```

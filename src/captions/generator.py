@@ -233,3 +233,63 @@ class CaptionGenerator:
         )
         t = re.sub(r"[^\w\s]", "", t.lower())
         return " ".join(t.split())
+
+    @staticmethod
+    def format_srt_timestamp(seconds: float) -> str:
+        """Format seconds as SRT timestamp (HH:MM:SS,mmm)."""
+        ms_total = max(0, int(round(float(seconds) * 1000)))
+        hrs, rem = divmod(ms_total, 3_600_000)
+        mins, rem = divmod(rem, 60_000)
+        secs, ms = divmod(rem, 1000)
+        return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+    @staticmethod
+    def format_vtt_timestamp(seconds: float) -> str:
+        """Format seconds as WebVTT timestamp (HH:MM:SS.mmm)."""
+        ms_total = max(0, int(round(float(seconds) * 1000)))
+        hrs, rem = divmod(ms_total, 3_600_000)
+        mins, rem = divmod(rem, 60_000)
+        secs, ms = divmod(rem, 1000)
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}.{ms:03d}"
+
+    @classmethod
+    def export_srt(cls, caption_events: list[dict], output_path: str) -> bool:
+        """Export timed caption events as a UTF-8 SubRip (.srt) subtitle file."""
+        from pathlib import Path
+        from utils.security_utils import atomic_write_bytes
+
+        lines: list[str] = []
+        idx = 1
+        for ev in caption_events or []:
+            text = str(ev.get("text", "")).strip()
+            if not text:
+                continue
+            start_s = cls.format_srt_timestamp(float(ev.get("start", 0.0)))
+            end_s = cls.format_srt_timestamp(max(float(ev.get("end", 0.0)), float(ev.get("start", 0.0)) + 0.1))
+            lines.append(f"{idx}\n{start_s} --> {end_s}\n{text}\n")
+            idx += 1
+
+        if not lines:
+            return False
+        atomic_write_bytes(Path(output_path), "\n".join(lines).encode("utf-8"))
+        return True
+
+    @classmethod
+    def export_vtt(cls, caption_events: list[dict], output_path: str) -> bool:
+        """Export timed caption events as a UTF-8 WebVTT (.vtt) subtitle file."""
+        from pathlib import Path
+        from utils.security_utils import atomic_write_bytes
+
+        blocks: list[str] = ["WEBVTT\n"]
+        for ev in caption_events or []:
+            text = str(ev.get("text", "")).strip()
+            if not text:
+                continue
+            start_s = cls.format_vtt_timestamp(float(ev.get("start", 0.0)))
+            end_s = cls.format_vtt_timestamp(max(float(ev.get("end", 0.0)), float(ev.get("start", 0.0)) + 0.1))
+            blocks.append(f"{start_s} --> {end_s}\n{text}\n")
+
+        if len(blocks) <= 1:
+            return False
+        atomic_write_bytes(Path(output_path), "\n".join(blocks).encode("utf-8"))
+        return True

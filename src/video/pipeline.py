@@ -161,15 +161,31 @@ class VideoPipeline:
 
         use_lcm: bool = bool(params.get("use_lcm", False))
         unload_llm: bool = bool(params.get("unload_llm", True))
+        max_render_ram_gb: int = int(params.get("max_render_ram_gb", 3) or 3)
+        frame_batch_size: int = max(8, int(params.get("frame_batch_size", 48) or 48))
+        enable_editor_badge: bool = bool(params.get("enable_editor_badge", False))
+        auto_export_srt: bool = bool(params.get("auto_export_srt", True))
+        brand_kit = {
+            "handle": str(params.get("brand_handle", "")),
+            "watermark_enabled": bool(params.get("brand_watermark_enabled", False)),
+            "watermark_opacity": float(params.get("brand_watermark_opacity", 0.65)),
+            "primary_color": str(params.get("brand_primary_color", "#7C3AED")),
+            "accent_color": str(params.get("brand_accent_color", "#F59E0B")),
+        }
+        try:
+            self.llm_manager.default_temperature = float(params.get("llm_temperature", 0.7))
+        except Exception:
+            pass
 
         width, height = get_video_dimensions(fmt, resolution=resolution, preview=preview_mode)
-        # Social media caption scaling with readable typography floors
+        # Preserve user caption font scale relative to baseline 38px across resolutions
+        user_scale = max(0.55, min(2.0, caption_font_size / 38.0))
         if preview_mode:
-            caption_font_size = max(20, int(height * 0.034))
+            caption_font_size = max(18, int(height * 0.034 * user_scale))
         elif "720" in resolution:
-            caption_font_size = max(34, int(height * 0.030))
+            caption_font_size = max(24, int(height * 0.030 * user_scale))
         else:
-            caption_font_size = max(46, int(height * 0.027))
+            caption_font_size = max(30, int(height * 0.027 * user_scale))
 
         self._encoder.use_hardware = use_hw
         self._encoder._nvenc_available = None  # refresh if setting toggled
@@ -232,12 +248,24 @@ class VideoPipeline:
             n1 = str(s1_cfg.get("name", "Alex")).strip()
             n2 = str(s2_cfg.get("name", "Maya")).strip()
 
-            log("Extracting story beats and clean dialogue...")
-            story_beats = ScriptIntelligenceEngine.parse_script_to_story_beats(
-                raw_script=script,
-                name1=n1,
-                name2=n2,
-            )
+            preplanned = params.get("preplanned_scenes")
+            use_preplanned = isinstance(preplanned, list) and len(preplanned) > 0
+            if use_preplanned:
+                story_beats = [
+                    {
+                        "narration": str(sc.get("narration", "")).strip() or f"Scene {idx + 1}",
+                        "speaker": int(sc.get("speaker", 1) or 1),
+                        "speaker_name": str(sc.get("speaker_name", n1)),
+                    }
+                    for idx, sc in enumerate(preplanned)
+                ]
+            else:
+                log("Extracting story beats and clean dialogue...")
+                story_beats = ScriptIntelligenceEngine.parse_script_to_story_beats(
+                    raw_script=script,
+                    name1=n1,
+                    name2=n2,
+                )
 
             if not story_beats:
                 log("Error: No narrative beats could be extracted from script.")
@@ -263,7 +291,7 @@ class VideoPipeline:
                 clean_text = beat.get("narration", "")
 
                 # Voice selection
-                if spk == 2 or spk_name.lower() in ("maya", "female"):
+                if spk == 2 or (n2 and spk_name.lower() == n2.lower()) or spk_name.lower() in ("maya", "female"):
                     eff_voice = s2_cfg.get("voice_id") or "af_heart"
                     eff_speed = float(s2_cfg.get("speed") or voice_speed or 1.0)
                     eff_pitch = float(s2_cfg.get("pitch", 0.0))
@@ -292,16 +320,21 @@ class VideoPipeline:
                     "start_time": global_time,
                 })
 
-                # Now plan the visual scene with EXACT audio duration!
+                # Now plan the visual scene with EXACT audio duration (or preserve pre-edited scene attrs)!
                 scene_dur = round(max(dur + 0.12, 1.2), 3)
-                sc = ScriptIntelligenceEngine.plan_visual_for_beat(
-                    beat=beat,
-                    context_history=scenes,
-                    duration=scene_dur,
-                    style_id=style,
-                    topic=topic,
-                    total_beats=total_beats,
-                )
+                if use_preplanned and b_idx < len(preplanned):
+                    sc = dict(preplanned[b_idx])
+                    sc["duration"] = scene_dur
+                    sc["narration"] = clean_text
+                else:
+                    sc = ScriptIntelligenceEngine.plan_visual_for_beat(
+                        beat=beat,
+                        context_history=scenes,
+                        duration=scene_dur,
+                        style_id=style,
+                        topic=topic,
+                        total_beats=total_beats,
+                    )
                 sc["_audio_path"] = synth_path
                 sc["_audio_duration"] = dur
                 sc["_scene_start_time"] = global_time
@@ -312,16 +345,7 @@ class VideoPipeline:
                 frac = (b_idx + 1) / total_beats
                 report("Generating narration", 25 + int(frac * 20))
 
-            # Authoritative Central Timeline Orchestration (0ms drift locked)
-            timeline_mgr = CentralTimelineManager(fps=fps)
-            timeline_mgr.register_scenes(scenes)
-            for b_idx, entry in enumerate(sentence_audio):
-                timeline_mgr.record_audio(b_idx, entry["path"], entry["duration"], clean_text=entry["text"])
-            total_duration = timeline_mgr.compute_timeline(default_gap=0.12, min_scene_duration=1.2)
-
-            log(f"Narration synthesized for {len(scenes)} scenes ({total_duration:.1f}s total).")
-
-            # Apply Smart Video Director for dynamic camera cuts and visual pacing
+            # Apply Smart Video Director & Quality Control BEFORE locking the Central Timeline
             try:
                 from engine.smart_video_director import SmartVideoDirector
                 scenes = SmartVideoDirector.direct_storyboard(scenes)
@@ -338,6 +362,14 @@ class VideoPipeline:
             )
             for ql in qc_logs:
                 log(f"[QualityControl] {ql}")
+
+            # Authoritative Central Timeline Orchestration (0ms drift locked on final scenes)
+            timeline_mgr = CentralTimelineManager(fps=fps)
+            timeline_mgr.register_scenes(scenes)
+            for b_idx, entry in enumerate(sentence_audio):
+                if b_idx < len(scenes):
+                    timeline_mgr.record_audio(b_idx, entry["path"], entry["duration"], clean_text=entry["text"])
+            total_duration = timeline_mgr.compute_timeline(default_gap=0.12, min_scene_duration=1.2)
 
             # Pre-Render Integrity & Sanitation Check
             pre_ok, pre_issues = timeline_mgr.validate_pre_render(width=width, height=height)
@@ -416,7 +448,25 @@ class VideoPipeline:
                     log(f"Audio padded to {total_duration:.1f}s to match video duration.")
 
             log(f"Streaming {width}x{height} @ {fps} FPS -> {output_path}")
-            composer = SceneComposer(style=style, width=width, height=height, fps=fps, style_variant=style_variant, use_lcm=use_lcm)
+            voice_concat_path = str(run_temp / "audio" / "voice_concat.wav")
+            env_source = voice_concat_path if os.path.exists(voice_concat_path) else mixed_audio_path
+            speech_envelope = (
+                self.tts_manager.compute_speech_envelope(env_source, fps=fps)
+                if env_source and hasattr(self.tts_manager, "compute_speech_envelope")
+                else []
+            )
+            composer = SceneComposer(
+                style=style,
+                width=width,
+                height=height,
+                fps=fps,
+                style_variant=style_variant,
+                use_lcm=use_lcm,
+                max_render_ram_gb=max_render_ram_gb,
+                enable_editor_badge=enable_editor_badge,
+                speech_envelope=speech_envelope,
+                brand_kit=brand_kit,
+            )
 
             process = self._encoder.start_encoding(
                 output_path=output_path,
@@ -439,7 +489,7 @@ class VideoPipeline:
                     break
                 scene_dur = max(0.5, float(scene.get("duration", 3.0)))
 
-                for frame in composer.compose_scene_stream(scene, scene_dur):
+                for frame in composer.compose_scene_stream(scene, scene_dur, global_start_frame=written_frames):
                     if self._cancel_check():
                         break
 
@@ -455,7 +505,7 @@ class VideoPipeline:
                         return None
 
                     written_frames += 1
-                    if written_frames % max(1, fps // 2) == 0:
+                    if written_frames % max(1, frame_batch_size // 2) == 0:
                         frac = min(1.0, written_frames / total_frames_est)
                         # Transition progress labels cleanly from animations -> captions -> rendering
                         if frac < 0.45:
@@ -508,6 +558,13 @@ class VideoPipeline:
                 log(f"Quality check passed: {validation_msg}")
 
             report("Complete", 100)
+            if not preview_mode and auto_export_srt and caption_events:
+                try:
+                    srt_path = str(Path(output_path).with_suffix(".srt"))
+                    if CaptionGenerator.export_srt(caption_events, srt_path):
+                        log(f"Exported companion SRT subtitles: {srt_path}")
+                except Exception as exc:
+                    logger.warning("SRT sidecar export failed: %s", exc)
             log(f"Export complete: {output_path}")
             return output_path
 
@@ -517,6 +574,7 @@ class VideoPipeline:
             return None
         finally:
             self._active_process = None
+            SceneComposer.clear_caches()
             if use_lcm:
                 try:
                     from engine.lcm_image_engine import LCMImageEngine
@@ -741,6 +799,7 @@ class VideoPipeline:
                         sfx_cache[kind] = sp
                 return sfx_cache.get(kind)
 
+            sfx_pack, _ = resolve_style_pack(style_id)
             raw_sfx_events: list[dict] = []
             t_cursor = 0.0
             for idx, scene in enumerate(scenes):
@@ -752,9 +811,9 @@ class VideoPipeline:
                 # 3a. Style-matched transition SFX (clean, pristine melodic sweeps)
                 if idx > 0:
                     trans = str(scene.get("transition_in", scene.get("transition", "CUT"))).upper()
-                    if style_id == "a5_historical_cartoon" and "SLIDE" in trans:
+                    if sfx_pack.primary_outfit == "cloak_hood" and "SLIDE" in trans:
                         trans_kind = "katana_whoosh"
-                    elif style_id == "a4_cozy_storytelling":
+                    elif sfx_pack.preferred_sfx == "chime_soft":
                         trans_kind = "chime_soft"
                     elif "SLIDE" in trans or "ZOOM" in trans:
                         trans_kind = "whoosh"
@@ -770,7 +829,7 @@ class VideoPipeline:
                         continue
                     act = str(c.get("action", "STAND")).upper()
                     if act in ("FIGHT", "ANGRY", "STRUGGLE", "HUNT_SPEAR") and c_idx == 0:
-                        hit_kind = "taiko_hit" if style_id in ("a5_historical_cartoon", "a3_prehistoric_cave") else "punch_hit"
+                        hit_kind = "taiko_hit" if sfx_pack.primary_outfit in ("cloak_hood", "hide_tunic") else "punch_hit"
                         p_hit = _ensure_sfx(hit_kind)
                         if p_hit:
                             raw_sfx_events.append({"path": p_hit, "time": t_cursor + min(0.4, sc_dur * 0.25), "volume": sfx_volume * 0.40})
@@ -864,7 +923,7 @@ class VideoPipeline:
                         raw_sfx_events.append({"path": p_typ, "time": t_cursor + 0.22, "volume": sfx_volume * 0.48})
                 elif any(k in objs for k in ("SOCIAL_MEDIA", "PHONE", "CHECK", "GLASS_CARD", "WARNING", "EXCLAMATION", "SCROLL")):
                     kind = (
-                        ("taiko_hit" if style_id == "a5_historical_cartoon" else "dramatic_boom")
+                        ("taiko_hit" if sfx_pack.primary_outfit in ("cloak_hood", "hide_tunic") else "dramatic_boom")
                         if ("WARNING" in objs or "EXCLAMATION" in objs)
                         else (
                             "notification"

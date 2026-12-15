@@ -25,21 +25,36 @@ from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-# Optional Autopilot Node.js engine (if available locally or configured)
+# Optional Autopilot Node.js engine (only when local repo script or env override exists)
 _local_autopilot = Path(__file__).resolve().parent.parent.parent / "scripts" / "autopilot.mjs"
-_skill_autopilot = Path.home() / ".gemini" / "config" / "skills" / "directing-stickman-videos" / "scripts" / "autopilot.mjs"
+_env_autopilot_raw = os.environ.get("STICKMAN_AUTOPILOT_JS", "").strip()
+_env_autopilot = Path(_env_autopilot_raw) if _env_autopilot_raw else None
 
 if _local_autopilot.exists():
     AUTOPILOT_SCRIPT = _local_autopilot
     AUTOPILOT_DIR = _local_autopilot.parent.parent
-elif _skill_autopilot.exists():
-    AUTOPILOT_SCRIPT = _skill_autopilot
-    AUTOPILOT_DIR = _skill_autopilot.parent.parent
+elif _env_autopilot is not None and _env_autopilot.exists():
+    AUTOPILOT_SCRIPT = _env_autopilot
+    AUTOPILOT_DIR = _env_autopilot.parent.parent
 else:
     AUTOPILOT_DIR = Path(__file__).resolve().parent.parent.parent
     AUTOPILOT_SCRIPT = AUTOPILOT_DIR / "scripts" / "autopilot.mjs"
 
 FFMPEG_DIR = r"C:\ffmpeg\bin"
+
+
+def _resolve_ffmpeg_bin() -> str:
+    """Resolve bundled ./ffmpeg/ffmpeg.exe, system PATH ffmpeg, or C:/ffmpeg/bin/ffmpeg.exe."""
+    repo_ffmpeg = Path(__file__).resolve().parent.parent.parent / "ffmpeg" / "ffmpeg.exe"
+    if repo_ffmpeg.exists():
+        return str(repo_ffmpeg)
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    sys_win = Path(FFMPEG_DIR) / "ffmpeg.exe"
+    if sys_win.exists():
+        return str(sys_win)
+    return "ffmpeg"
 
 
 def _get_env_with_ffmpeg() -> dict[str, str]:
@@ -306,18 +321,22 @@ class CISPipeline:
         # ------------------------------------------------------------------
         # 1. Plan Storyboard
         # ------------------------------------------------------------------
-        from engine.cis_storyboard_planner import CISStoryboardPlanner
-        planner = CISStoryboardPlanner(llm_manager=self.llm_manager)
-        storyboard = planner.plan(
-            script=script,
-            topic=topic,
-            accent_color=accent_color,
-            scene_density=scene_density,
-            enable_cta=enable_cta,
-            cta_text=cta_text,
-            cta_audio_text=cta_audio_text,
-            visual_style=visual_style,
-        )
+        preplanned = params.get("preplanned_scenes")
+        if isinstance(preplanned, list) and len(preplanned) > 0:
+            storyboard = [dict(sc) for sc in preplanned]
+        else:
+            from engine.cis_storyboard_planner import CISStoryboardPlanner
+            planner = CISStoryboardPlanner(llm_manager=self.llm_manager)
+            storyboard = planner.plan(
+                script=script,
+                topic=topic,
+                accent_color=accent_color,
+                scene_density=scene_density,
+                enable_cta=enable_cta,
+                cta_text=cta_text,
+                cta_audio_text=cta_audio_text,
+                visual_style=visual_style,
+            )
 
         if not storyboard:
             _log(log_callback, "Error: Storyboard planner produced no scenes.")
@@ -375,7 +394,7 @@ class CISPipeline:
         from engine.timeline_manager import CentralTimelineManager
         from audio.mixer import AudioMixer
 
-        ffmpeg_bin = shutil.which("ffmpeg") or str(Path(FFMPEG_DIR) / "ffmpeg.exe")
+        ffmpeg_bin = _resolve_ffmpeg_bin()
         audio_mixer = AudioMixer(ffmpeg_path=ffmpeg_bin)
         timeline_mgr = CentralTimelineManager(fps=30)
         timeline_mgr.register_scenes(storyboard)
@@ -402,11 +421,17 @@ class CISPipeline:
         is_dialogue = bool(params.get("dialogue_mode", False)) or any(sc.get("speaker") == 2 for sc in storyboard)
         s1_cfg = dict(params.get("speaker1", {}))
         s2_cfg = dict(params.get("speaker2", {}))
-        s1_cfg["speed"] = float(s1_cfg.get("speed") or voice_speed or 1.0)
-        s2_cfg["speed"] = float(s2_cfg.get("speed") or voice_speed or 1.0)
-        n1 = s1_cfg.get("name", "Alex")
-        n2 = s2_cfg.get("name", "Maya")
+        if auto_voice_speed:
+            s1_cfg["speed"] = float(effective_speed or 1.0)
+            s2_cfg["speed"] = float(effective_speed or 1.0)
+        else:
+            s1_cfg["speed"] = float(s1_cfg.get("speed") or voice_speed or 1.0)
+            s2_cfg["speed"] = float(s2_cfg.get("speed") or voice_speed or 1.0)
+        n1 = str(s1_cfg.get("name", "Alex") or "Alex").strip()
+        n2 = str(s2_cfg.get("name", "Maya") or "Maya").strip()
         master_audio = bool(params.get("acoustic_mastering", True))
+
+        from utils.security_utils import strip_speaker_prefix
 
         total_scenes_count = len(storyboard)
         _log(log_callback, f"Synthesizing voice narration beat-by-beat for {total_scenes_count} scenes (Dialogue={is_dialogue})…")
@@ -416,19 +441,12 @@ class CISPipeline:
                 return None
 
             raw_text = sc.get("narration", "").strip()
-            # Clean out any speaker prefixes or markdown asterisks
-            clean_text = re.sub(
-                r"^\s*(?:\*\*)?(?:\[)?(?:alex|maya|speaker\s*1|speaker\s*2|voice\s*1|voice\s*2|male\s*voice|female\s*voice|male|female)(?:\])?(?:\s*\([^)]*\))?(?:\*\*)?\s*[:\-–—]\s*",
-                "",
-                raw_text,
-                flags=re.IGNORECASE,
-            ).strip()
-            clean_text = re.sub(r"[*_]+", "", clean_text).strip()
+            clean_text = strip_speaker_prefix(raw_text, name1=n1, name2=n2)
 
             spk = sc.get("speaker", 1)
             spk_name = str(sc.get("speaker_name", n1 if spk == 1 else n2))
 
-            if is_dialogue and (spk == 2 or spk_name.lower() in ("maya", "female")):
+            if is_dialogue and (spk == 2 or spk_name.lower() in (n2.lower(), "maya", "female")):
                 eff_voice = s2_cfg.get("voice_id") or "blend:female_warm"
                 eff_spd = float(s2_cfg.get("speed") or effective_speed or 1.0)
                 eff_pitch = float(s2_cfg.get("pitch", 0.0))
@@ -590,7 +608,7 @@ class CISPipeline:
                 if raw_sfx_events:
                     comp_sfx_wav = str(job_dir / "assets" / "audio" / "composite_sfx.wav")
                     Path(comp_sfx_wav).parent.mkdir(parents=True, exist_ok=True)
-                    if audio_mixer.build_composite_sfx_track(raw_sfx_events, comp_sfx_wav, narration_duration):
+                    if audio_mixer.build_composite_sfx_track(raw_sfx_events, narration_duration, comp_sfx_wav):
                         voice_sfx_wav = str(job_dir / "assets" / "audio" / "voice_with_sfx.wav")
                         if audio_mixer.mix_audio(
                             voice_path=narration_wav,
@@ -607,13 +625,21 @@ class CISPipeline:
             except Exception as sfx_err:
                 _log(log_callback, f"SFX note: {sfx_err}")
 
-        if not music_path and music_vol > 0.01:
+        music_style = str(params.get("music_style", "ambient") or "ambient").lower()
+        if not music_path and music_vol > 0.01 and music_style != "none":
             score_wav = str(job_dir / "assets" / "audio" / "ambient_score.wav")
             try:
-                from engine.cis_manifest_builder import generate_ambient_score
-                if generate_ambient_score(score_wav, duration=narration_duration):
-                    music_path = score_wav
-                    _log(log_callback, "Synthesized reference-grade introspective background score.")
+                if music_style not in ("auto", "ambient", "default"):
+                    from audio.music_synth import MusicSynth
+                    msynth = MusicSynth()
+                    if msynth.generate_music(music_style, min(16.0, max(6.0, narration_duration)), score_wav):
+                        music_path = score_wav
+                        _log(log_callback, f"Synthesized '{music_style}' background score.")
+                if not music_path:
+                    from engine.cis_manifest_builder import generate_ambient_score
+                    if generate_ambient_score(score_wav, duration=narration_duration):
+                        music_path = score_wav
+                        _log(log_callback, "Synthesized reference-grade introspective background score.")
             except Exception as exc:
                 _log(log_callback, f"Ambient score note: {exc}")
 
@@ -628,6 +654,7 @@ class CISPipeline:
             aspect_ratio=fmt,
             music_gain=music_vol,
             contains_sfx=has_mixed_sfx,
+            resolution=str(params.get("resolution", "1080p")),
         )
         _log(log_callback, f"Manifest written to {manifest_path}")
 
@@ -636,7 +663,7 @@ class CISPipeline:
             return None
 
         # ------------------------------------------------------------------
-        # 5. Render Video via Autopilot Engine (or PIL pipe fallback)
+        # 5. Render Video via Autopilot Engine -> Pure-Python Manifest Renderer -> Ken Burns fallback
         # ------------------------------------------------------------------
         output_mp4: Optional[str] = None
         use_autopilot = AUTOPILOT_SCRIPT.exists() and shutil.which("node") is not None
@@ -648,7 +675,6 @@ class CISPipeline:
             )
 
         if not output_mp4 or not Path(output_mp4).exists():
-            _log(log_callback, "Executing Native Python + FFmpeg illustrated compositing engine…")
             fallback_audio = final_voice_track
             if music_path and os.path.exists(music_path) and music_vol > 0.01:
                 master_audio_wav = str(job_dir / "assets" / "audio" / "master_audio.wav")
@@ -666,18 +692,56 @@ class CISPipeline:
                 except Exception as mix_err:
                     _log(log_callback, f"Music mix fallback note: {mix_err}")
 
-            output_mp4 = self._render_ffmpeg_fallback(
-                storyboard=storyboard,
-                scene_png_paths=scene_png_paths,
-                narration_wav=fallback_audio,
-                duration=narration_duration,
-                job_dir=job_dir,
-                log_callback=log_callback,
+            # Primary offline animated compositor: executes manifest keyframed layers directly in Python!
+            _log(log_callback, "Executing Native Python Multi-Sprite Manifest Renderer…")
+            from engine.cis_manifest_renderer import CISManifestRenderer
+            brand_kit = {
+                "handle": str(params.get("brand_handle", "")),
+                "watermark_enabled": bool(params.get("brand_watermark_enabled", False)),
+                "watermark_opacity": float(params.get("brand_watermark_opacity", 0.65)),
+                "primary_color": str(params.get("brand_primary_color", "#7C3AED")),
+            }
+            output_mp4 = CISManifestRenderer.render_from_manifest(
                 manifest_path=manifest_path,
-                aspect_ratio=fmt,
+                audio_path=fallback_audio,
+                output_mp4=str(job_dir / "output_film.mp4"),
+                ffmpeg_bin=ffmpeg_bin,
+                caption_style=str(params.get("caption_style") or "bold_social"),
+                caption_font_size=int(params.get("caption_font_size", 38)),
+                caption_position=str(params.get("caption_position") or "bottom"),
+                brand_kit=brand_kit,
+                cancel_check=self._cancelled,
+                progress_callback=progress_callback,
+                log_callback=log_callback,
             )
 
+            if not output_mp4 or not Path(output_mp4).exists():
+                _log(log_callback, "Manifest renderer returned no video; trying Ken Burns static fallback…")
+                output_mp4 = self._render_ffmpeg_fallback(
+                    storyboard=storyboard,
+                    scene_png_paths=scene_png_paths,
+                    narration_wav=fallback_audio,
+                    duration=narration_duration,
+                    job_dir=job_dir,
+                    log_callback=log_callback,
+                    manifest_path=manifest_path,
+                    aspect_ratio=fmt,
+                    resolution=str(params.get("resolution", "1080p")),
+                )
+
         if output_mp4 and Path(output_mp4).exists():
+            if bool(params.get("auto_export_srt", True)):
+                try:
+                    import json as _json
+                    with open(manifest_path, "r", encoding="utf-8") as mf:
+                        cues = _json.load(mf).get("captions", [])
+                    if cues:
+                        from captions.generator import CaptionGenerator
+                        srt_path = str(Path(output_mp4).with_suffix(".srt"))
+                        if CaptionGenerator.export_srt(cues, srt_path):
+                            _log(log_callback, f"Exported companion SRT subtitles: {srt_path}")
+                except Exception as exc:
+                    _log(log_callback, f"SRT export note: {exc}")
             elapsed = round(time.time() - t_start, 1)
             file_size_mb = round(Path(output_mp4).stat().st_size / (1024 * 1024), 2)
             _log(log_callback, f"✓ Cinematic Illustrated video created successfully in {elapsed}s: {output_mp4} ({file_size_mb} MB)")
@@ -776,20 +840,22 @@ class CISPipeline:
         log_callback: Optional[Callable],
         manifest_path: Optional[str] = None,
         aspect_ratio: str = "9:16",
+        resolution: str = "1080p",
     ) -> Optional[str]:
         """Direct fallback: streams frames through FFmpeg with Ken Burns zoom and synchronized subtitles."""
-        ffmpeg_bin = shutil.which("ffmpeg") or str(Path(FFMPEG_DIR) / "ffmpeg.exe")
-        if not os.path.exists(ffmpeg_bin):
+        ffmpeg_bin = _resolve_ffmpeg_bin()
+        if not os.path.exists(ffmpeg_bin) and shutil.which(ffmpeg_bin) is None:
             return None
 
         out_mp4 = str(job_dir / "output_film.mp4")
         fps = 24
+        is_720 = "720" in str(resolution or "").lower()
         if aspect_ratio == "16:9":
-            w, h = 1920, 1080
+            w, h = (1280, 720) if is_720 else (1920, 1080)
         elif aspect_ratio == "1:1":
-            w, h = 1080, 1080
+            w, h = (720, 720) if is_720 else (1080, 1080)
         else:
-            w, h = 1080, 1920
+            w, h = (720, 1280) if is_720 else (1080, 1920)
 
         # Load exact scene durations and timed captions from manifest
         captions: list[dict] = []
@@ -870,9 +936,18 @@ class CISPipeline:
                     return None
 
                 if png and os.path.exists(png):
-                    fg = Image.open(png).convert("RGBA").resize((w, h))
+                    src_fg = Image.open(png).convert("RGBA")
                     paper = Image.new("RGBA", (w, h), "#FAF8F3")
-                    base_img = Image.alpha_composite(paper, fg).convert("RGB")
+                    if w == h and src_fg.size != (w, h):
+                        # Fit cleanly for square 1:1 without stretching portrait characters
+                        scale_fit = min(w / src_fg.width, h / src_fg.height)
+                        tw = max(1, int(round(src_fg.width * scale_fit)))
+                        th = max(1, int(round(src_fg.height * scale_fit)))
+                        resized_fg = src_fg.resize((tw, th), Image.Resampling.LANCZOS)
+                        paper.alpha_composite(resized_fg, ((w - tw) // 2, (h - th) // 2))
+                    else:
+                        paper = Image.alpha_composite(paper, src_fg.resize((w, h), Image.Resampling.LANCZOS))
+                    base_img = paper.convert("RGB")
                 else:
                     base_img = Image.new("RGB", (w, h), "#FAF8F3")
 

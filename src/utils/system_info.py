@@ -9,6 +9,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import re
 import subprocess
+import time
 import winreg
 from typing import Optional
 
@@ -66,11 +67,19 @@ def get_available_ram_mb() -> int:
 # NVIDIA VRAM via nvidia-smi
 # ---------------------------------------------------------------------------
 
+_NVIDIA_SMI_CACHE: dict[tuple[str, ...], tuple[float, Optional[str]]] = {}
+
+
 def _run_nvidia_smi(*extra_args: str) -> Optional[str]:
     """
-    Run nvidia-smi with the supplied arguments and return stdout as a string.
+    Run nvidia-smi with brief TTL caching (15s) to prevent periodic polling stalls.
     Returns None if nvidia-smi is not found or the process fails.
     """
+    now = time.monotonic()
+    cached = _NVIDIA_SMI_CACHE.get(extra_args)
+    if cached is not None and (now - cached[0]) < 15.0:
+        return cached[1]
+    out: Optional[str] = None
     try:
         result = subprocess.run(
             ["nvidia-smi", *extra_args],
@@ -80,10 +89,11 @@ def _run_nvidia_smi(*extra_args: str) -> Optional[str]:
             creationflags=subprocess.CREATE_NO_WINDOW,  # type: ignore[attr-defined]
         )
         if result.returncode == 0:
-            return result.stdout
+            out = result.stdout
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
-    return None
+    _NVIDIA_SMI_CACHE[extra_args] = (now, out)
+    return out
 
 
 def get_nvidia_vram_mb() -> int:

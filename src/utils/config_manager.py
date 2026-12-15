@@ -4,8 +4,12 @@ Stores settings in JSON, loads on startup, saves on change/exit.
 """
 import json
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Any
+
+from .security_utils import atomic_write_json
 
 
 class ConfigManager:
@@ -40,13 +44,35 @@ class ConfigManager:
         "audio_fade_in_ds": 5,
         "audio_fade_out_ds": 5,
         "script_mode": "use_as_is",
-        # Caption settings
+        # Dual-voice & speech defaults
+        "dialogue_mode": False,
+        "speaker1": "Alex",
+        "speaker2": "Maya",
+        "address_by_name": True,
+        "voice_speaker2": "am_michael",
+        "voice2_speed": 1.0,
+        "voice2_pitch": 0.0,
+        "voice2_volume": 100,
+        "acoustic_mastering": True,
+        # Story Engine (CIS) settings
+        "cis_scene_density": "balanced",
+        "cis_illustration_mode": True,
+        # Caption & export settings
         "default_caption_style": "bold_social",
         "caption_font_name": "Arial Bold",
         "caption_font_size": 38,
         "caption_position": "auto",
         "caption_color": "#FFFFFF",
         "caption_highlight_color": "",
+        "auto_export_srt": True,
+        "enable_editor_badge": False,
+        # Creator Brand Kit settings
+        "brand_handle": "",
+        "brand_watermark_enabled": False,
+        "brand_watermark_opacity": 0.65,
+        "brand_primary_color": "#7C3AED",
+        "brand_accent_color": "#F59E0B",
+        "brand_kit_preset": "Default",
         # Output settings
         "output_dir": str(Path(__file__).resolve().parent.parent.parent / "output"),
         # Performance settings
@@ -60,6 +86,8 @@ class ConfigManager:
         # Recent data
         "recent_topics": [],
         "recent_scripts": [],
+        "recent_projects": [],
+        "custom_brand_kits": {},
         "last_topic": "",
         "last_script": "",
     }
@@ -87,11 +115,10 @@ class ConfigManager:
         self._save()
 
     def _save(self):
-        """Persist settings to disk."""
+        """Persist settings atomically to disk."""
         try:
             self.app_data_dir.mkdir(parents=True, exist_ok=True)
-            with open(self.config_path, "w", encoding="utf-8") as f:
-                json.dump(self._settings, f, indent=2, ensure_ascii=False)
+            atomic_write_json(self.config_path, self._settings)
         except Exception as e:
             print(f"[Config] Failed to save settings: {e}")
 
@@ -147,6 +174,73 @@ class ConfigManager:
         d = self.app_data_dir / "temp"
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
+
+    def get_projects_dir(self) -> str:
+        d = self.app_data_dir / "projects"
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+
+    def get_semantic_dir(self) -> str:
+        d = self.app_data_dir / "models" / "semantic"
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+
+    def get_lcm_cache_dir(self) -> str:
+        d = self.app_data_dir / "cache" / "lcm_backgrounds"
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+
+    def get_brand_kits_path(self) -> str:
+        self.app_data_dir.mkdir(parents=True, exist_ok=True)
+        return str(self.app_data_dir / "brand_kits.json")
+
+    def get_batch_queue_path(self) -> str:
+        self.app_data_dir.mkdir(parents=True, exist_ok=True)
+        return str(self.app_data_dir / "batch_queue.json")
+
+    def add_recent_project(self, project_path: str):
+        """Track recently opened/saved .stickman project files."""
+        recents = list(self._settings.get("recent_projects", []))
+        if project_path in recents:
+            recents.remove(project_path)
+        recents.insert(0, project_path)
+        self._settings["recent_projects"] = recents[:10]
+        self._save()
+
+    def prune_temp_and_caches(self, max_age_days: int = 7) -> dict[str, int]:
+        """Remove stale temp artifacts (> max_age_days) and legacy style_previews_v3..v5 dirs."""
+        removed_files = 0
+        freed_bytes = 0
+        cutoff = time.time() - max(0, max_age_days) * 86400
+
+        temp_dir = self.app_data_dir / "temp"
+        if temp_dir.is_dir():
+            for root, _dirs, files in os.walk(temp_dir):
+                for fname in files:
+                    fpath = Path(root) / fname
+                    try:
+                        st = fpath.stat()
+                        if max_age_days <= 0 or st.st_mtime < cutoff:
+                            freed_bytes += st.st_size
+                            fpath.unlink()
+                            removed_files += 1
+                    except OSError:
+                        pass
+
+        # Clean up legacy style preview versions that are no longer referenced
+        for legacy in ("style_previews_v3", "style_previews_v4", "style_previews_v5"):
+            legacy_dir = self.app_data_dir / legacy
+            if legacy_dir.is_dir():
+                for item in legacy_dir.rglob("*"):
+                    if item.is_file():
+                        try:
+                            freed_bytes += item.stat().st_size
+                            removed_files += 1
+                        except OSError:
+                            pass
+                shutil.rmtree(legacy_dir, ignore_errors=True)
+
+        return {"removed_files": removed_files, "freed_bytes": freed_bytes}
 
     def get_output_dir(self) -> str:
         fallback = Path(__file__).resolve().parent.parent.parent / "output"

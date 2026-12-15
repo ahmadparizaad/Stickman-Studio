@@ -90,6 +90,18 @@ class StylePack:
     # Optional variations
     variations: tuple[tuple[str, str, dict[str, Any]], ...] = field(default_factory=tuple)
 
+    @property
+    def is_dark(self) -> bool:
+        """Return True when the primary canvas background has dark luminance (< 128)."""
+        h = str(self.bg or "#FFFFFF").strip().lstrip("#")
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            return (0.299 * r + 0.587 * g + 0.114 * b) < 128.0
+        except Exception:
+            return False
+
     def to_params(self, variant: Optional[str] = None) -> dict[str, Any]:
         """Materialize flat style dictionary with optional variation overrides."""
         data: dict[str, Any] = {
@@ -98,6 +110,7 @@ class StylePack:
             "collection": self.collection,
             "name": self.name,
             "variant": variant or (self.variations[0][0] if self.variations else "default"),
+            "is_dark": self.is_dark,
             "bg": self.bg,
             "bg_secondary": self.bg_secondary,
             "fg": self.fg,

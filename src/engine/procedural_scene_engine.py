@@ -486,7 +486,7 @@ class ProceduralSceneEngine:
     Created by Atharv Hatwar.
     """
 
-    def __init__(self, style_id: str = "a1_classic_bw") -> None:
+    def __init__(self, style_id: str = "s1_rsa_whiteboard") -> None:
         self.style_id = style_id
         self.pack, self.sp = resolve_style_pack(style_id)
         self.history: list[dict[str, Any]] = []
@@ -649,9 +649,9 @@ class ProceduralSceneEngine:
                     obj["x"] = 0.50
 
         # Ensure background matches style aesthetic if specialized pack
-        if self.pack.id == "a3_prehistoric_cave":
+        if self.pack.primary_outfit == "hide_tunic":
             bg = "CAVE"
-        elif self.pack.id == "a5_historical_cartoon" and bg in ("OFFICE", "CLASSROOM"):
+        elif self.pack.primary_outfit == "cloak_hood" and bg in ("OFFICE", "CLASSROOM"):
             bg = "CASTLE"
         elif scene_idx == 0 and topic_lower and bg not in ("CAVE", "CASTLE"):
             if any(k in topic_lower for k in ("medicine", "hospital", "doctor", "health", "biotech")) and any(k in topic_lower for k in ("ai", "code", "tech", "algorithm", "software")):

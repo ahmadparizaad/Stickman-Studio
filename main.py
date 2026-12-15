@@ -8,6 +8,7 @@ Created by Atharv Hatwar. Released under the MIT License.
 Requirements: Python 3.11+, PySide6, Pillow, requests
 External: FFmpeg (see setup_windows.bat)
 """
+import importlib.util
 import sys
 import os
 import logging
@@ -62,12 +63,9 @@ def check_dependencies():
     except ImportError:
         warnings.append("numpy not installed - music synthesis will use slower fallback")
 
-    try:
-        import torch
-        import diffusers
-        logger.info("LCM DreamShaper AI Engine: Ready (Diffusion art backgrounds enabled)")
-    except ImportError:
-        pass
+    # Lazy check avoids importing ~200MB of PyTorch/Diffusers at GUI startup.
+    if importlib.util.find_spec("torch") is not None and importlib.util.find_spec("diffusers") is not None:
+        logger.info("LCM DreamShaper AI Engine: Installed (lazy-loaded on demand)")
 
     if missing:
         print("MISSING REQUIRED PACKAGES:")
@@ -166,15 +164,7 @@ def main():
         # Import core modules
         from utils.config_manager import ConfigManager
         from engine.llm_manager import LLMManager
-        from engine.scene_planner import ScenePlanner
         from tts.tts_manager import TTSManager
-        from audio.music_synth import MusicSynth
-        from audio.sfx_synth import SFXSynth
-        from audio.mixer import AudioMixer
-        from captions.generator import CaptionGenerator
-        from captions.renderer import CaptionRenderer
-        from animation.scene_composer import SceneComposer
-        from video.encoder import VideoEncoder
         from video.pipeline import VideoPipeline
         from ui.main_window import MainWindow
 
@@ -187,6 +177,48 @@ def main():
         config = ConfigManager()
         setup_logging(str(Path(config.app_data_dir) / "logs"))
         logger.info("Stickman Studio starting up")
+
+        # Background cleanup of stale temp previews (>7 days old) without touching user settings
+        try:
+            pruned = config.prune_temp_and_caches(max_age_days=7)
+            if pruned.get("removed_files", 0) > 0:
+                logger.info("Pruned %d stale temp/legacy preview files", pruned["removed_files"])
+        except Exception:
+            pass
+
+        # Optional headless CLI batch queue mode: python main.py --batch queue.json
+        if "--batch" in sys.argv:
+            b_idx = sys.argv.index("--batch")
+            if b_idx + 1 >= len(sys.argv):
+                print("ERROR: --batch requires a path to a batch queue JSON file.")
+                return 2
+            queue_file = sys.argv[b_idx + 1]
+            from tts.tts_manager import TTSManager
+            from engine.llm_manager import LLMManager
+            from video.pipeline import VideoPipeline
+            from engine.cis_pipeline import CISPipeline
+            from ui.batch_queue_panel import load_batch_queue, run_batch_queue, save_batch_queue
+
+            ff = find_ffmpeg()
+            llm = LLMManager(base_url=config.get("ollama_base_url"))
+            llm.default_temperature = float(config.get("llm_temperature", 0.7))
+            tts = TTSManager(models_dir=config.get_voices_dir(), ffmpeg_path=ff)
+            jobs = load_batch_queue(queue_file)
+            if not jobs:
+                print(f"Batch queue is empty or invalid: {queue_file}")
+                return 1
+            results = run_batch_queue(
+                jobs=jobs,
+                pipeline_factory=lambda is_cis: (
+                    CISPipeline(llm_manager=llm, tts_manager=tts, output_dir=config.get_output_dir(), temp_dir=config.get_temp_dir())
+                    if is_cis
+                    else VideoPipeline(llm_manager=llm, tts_manager=tts, ffmpeg_path=ff, output_dir=config.get_output_dir(), temp_dir=config.get_temp_dir())
+                ),
+                log_cb=print,
+            )
+            save_batch_queue(queue_file, results)
+            failed = sum(1 for r in results if r.get("status") != "done")
+            return 0 if failed == 0 else 1
 
         # Ensure output directories exist
         Path(config.get_output_dir()).mkdir(parents=True, exist_ok=True)
@@ -209,7 +241,7 @@ def main():
 
         llm_manager.default_model = recommended
         llm_manager.context_window = int(config.get("llm_context_window", 2048))
-        scene_planner = ScenePlanner(llm_manager)
+        llm_manager.default_temperature = float(config.get("llm_temperature", 0.7))
 
         splash.showMessage("Initializing TTS engine...",
                           Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignCenter,
@@ -227,13 +259,6 @@ def main():
                           Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignCenter,
                           QColor("#4FC3F7"))
         app.processEvents()
-
-        # Initialize pipeline components
-        music_synth = MusicSynth()
-        sfx_synth = SFXSynth()
-        audio_mixer = AudioMixer(ffmpeg_path=ffmpeg_path)
-        caption_gen = CaptionGenerator()
-        video_encoder = VideoEncoder(ffmpeg_path=ffmpeg_path)
 
         # Build main pipeline
         pipeline = VideoPipeline(

@@ -3,26 +3,26 @@
 # See setup_windows.bat for complete one-click setup including FFmpeg & AI models
 
 # ── Core UI ──────────────────────────────────────────────────────────────────
-PySide6>=6.6.0                    # Desktop GUI (Qt 6)
+PySide6>=6.6.0,<7.0.0             # Desktop GUI (Qt 6)
 
 # ── Image Processing ─────────────────────────────────────────────────────────
-Pillow>=10.0.0                    # Image rendering for animation frames
+Pillow>=10.3.0,<13.0.0            # Image rendering for animation frames
 
 # ── HTTP Client ──────────────────────────────────────────────────────────────
-requests>=2.31.0                  # Local LLM / REST API calls
+requests>=2.32.2,<3.0.0           # Local LLM / REST API calls
 
 # ── Numerical Computing & Signal Processing ──────────────────────────────────
-numpy>=1.24.0                     # Audio synthesis, procedural kinematics, DSP
+numpy>=1.26.0,<3.0.0              # Audio synthesis, procedural kinematics, DSP
 
 # ── Progress Reporting ───────────────────────────────────────────────────────
-tqdm>=4.65.0                      # CLI progress reporting
+tqdm>=4.65.0,<5.0.0               # CLI progress reporting
 
 # ── Audio Processing & Neural AI Inference ───────────────────────────────────
-soundfile>=0.12.0                 # High-fidelity audio read/write (WAV generation)
-onnxruntime>=1.16.0               # High-performance neural inference runtime
-tokenizers>=0.19.0                # Fast subword tokenizer for In-Process Neural Semantic Brain
-kokoro-onnx>=0.3.0                # Kokoro-82M offline neural voice engine
-piper-tts>=1.2.0                  # Piper offline neural voice fallback engine
+soundfile>=0.12.1,<1.0.0          # High-fidelity audio read/write (WAV generation)
+onnxruntime>=1.17.0,<2.0.0        # High-performance neural inference runtime
+tokenizers>=0.19.0,<1.0.0         # Fast subword tokenizer for In-Process Neural Semantic Brain
+kokoro-onnx>=0.3.0,<1.0.0         # Kokoro-82M offline neural voice engine
+piper-tts>=1.2.0,<2.0.0           # Piper offline neural voice fallback engine
 
 # ── Notes ────────────────────────────────────────────────────────────────────
 # External tools & neural weights configured automatically by setup_windows.bat:

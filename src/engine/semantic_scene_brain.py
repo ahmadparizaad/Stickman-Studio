@@ -29,6 +29,8 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from utils.security_utils import verify_downloaded_file
+
 logger = logging.getLogger(__name__)
 
 # Remote model download endpoints (HuggingFace Xenova all-MiniLM-L6-v2 ONNX quantized)
@@ -36,11 +38,23 @@ MODEL_URL = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/mo
 TOKENIZER_URL = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"
 EXPECTED_MODEL_SIZE = 22972370  # ~22.9 MB
 
-# Default directory relative to repository root
+# Prefer per-user LocalAppData storage for downloads; preserve read compatibility with legacy REPO_ROOT/models/semantic
+APPDATA_SEMANTIC_DIR = Path.home() / "AppData" / "Local" / "OfflineStickmanStudio" / "models" / "semantic"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SEMANTIC_DIR = REPO_ROOT / "models" / "semantic"
-MODEL_PATH = SEMANTIC_DIR / "model_quantized.onnx"
-TOKENIZER_PATH = SEMANTIC_DIR / "tokenizer.json"
+LEGACY_SEMANTIC_DIR = REPO_ROOT / "models" / "semantic"
+
+
+def _resolve_semantic_paths() -> tuple[Path, Path, Path]:
+    """Return active (semantic_dir, model_path, tokenizer_path), reading legacy folder if already populated."""
+    for base in (APPDATA_SEMANTIC_DIR, LEGACY_SEMANTIC_DIR):
+        mp = base / "model_quantized.onnx"
+        tp = base / "tokenizer.json"
+        if mp.exists() and tp.exists() and mp.stat().st_size > 10_000_000:
+            return base, mp, tp
+    return APPDATA_SEMANTIC_DIR, APPDATA_SEMANTIC_DIR / "model_quantized.onnx", APPDATA_SEMANTIC_DIR / "tokenizer.json"
+
+
+SEMANTIC_DIR, MODEL_PATH, TOKENIZER_PATH = _resolve_semantic_paths()
 
 
 class SemanticSceneBrain:
@@ -73,10 +87,11 @@ class SemanticSceneBrain:
     @classmethod
     def is_model_available(cls) -> bool:
         """Return True if model and tokenizer files exist on disk."""
+        _, model_path, tok_path = _resolve_semantic_paths()
         return (
-            MODEL_PATH.exists()
-            and TOKENIZER_PATH.exists()
-            and MODEL_PATH.stat().st_size > 10_000_000
+            model_path.exists()
+            and tok_path.exists()
+            and model_path.stat().st_size > 10_000_000
         )
 
     @classmethod
@@ -85,55 +100,73 @@ class SemanticSceneBrain:
         progress_callback: Optional[Callable[[str, int], None]] = None,
     ) -> bool:
         """
-        Download quantized ONNX model and tokenizer (~23 MB total) with progress reporting.
+        Download quantized ONNX model and tokenizer (~23 MB total) with integrity checks.
         progress_callback is called with (status_text, percent_0_to_100).
         """
+        import json as _json
         import requests
 
         try:
-            SEMANTIC_DIR.mkdir(parents=True, exist_ok=True)
+            target_dir = APPDATA_SEMANTIC_DIR
+            target_dir.mkdir(parents=True, exist_ok=True)
+            model_path = target_dir / "model_quantized.onnx"
+            tok_path = target_dir / "tokenizer.json"
 
             if progress_callback:
                 progress_callback("Connecting to Hugging Face...", 5)
 
             # 1. Download Model (~22.9 MB)
-            temp_model = MODEL_PATH.with_suffix(".tmp")
-            resp = requests.get(MODEL_URL, stream=True, timeout=60)
-            resp.raise_for_status()
-            total_size = int(resp.headers.get("content-length", EXPECTED_MODEL_SIZE))
-            downloaded = 0
+            temp_model = model_path.with_suffix(".tmp")
+            try:
+                with requests.get(MODEL_URL, stream=True, timeout=60) as resp:
+                    resp.raise_for_status()
+                    total_size = int(resp.headers.get("content-length", EXPECTED_MODEL_SIZE))
+                    downloaded = 0
 
-            with open(temp_model, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=512 * 1024):
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        if progress_callback and total_size > 0:
-                            pct = 5 + int((downloaded / total_size) * 75)
-                            progress_callback(
-                                f"Downloading Neural Brain: {downloaded // (1024 * 1024)}MB / {total_size // (1024 * 1024)}MB",
-                                pct,
-                            )
+                    with open(temp_model, "wb") as f:
+                        for chunk in resp.iter_content(chunk_size=512 * 1024):
+                            if chunk:
+                                f.write(chunk)
+                                downloaded += len(chunk)
+                                if progress_callback and total_size > 0:
+                                    pct = 5 + int((downloaded / total_size) * 75)
+                                    progress_callback(
+                                        f"Downloading Neural Brain: {downloaded // (1024 * 1024)}MB / {total_size // (1024 * 1024)}MB",
+                                        pct,
+                                    )
 
-            if temp_model.exists():
-                if MODEL_PATH.exists():
-                    MODEL_PATH.unlink()
-                temp_model.rename(MODEL_PATH)
+                ok_m, reason_m = verify_downloaded_file(temp_model, min_bytes=15_000_000)
+                if not ok_m:
+                    logger.error("Semantic model verification failed: %s", reason_m)
+                    temp_model.unlink(missing_ok=True)
+                    return False
+                temp_model.replace(model_path)
+            except Exception:
+                temp_model.unlink(missing_ok=True)
+                raise
 
             # 2. Download Tokenizer (~711 KB)
             if progress_callback:
                 progress_callback("Downloading Tokenizer (711 KB)...", 85)
 
-            resp_tok = requests.get(TOKENIZER_URL, timeout=30)
-            resp_tok.raise_for_status()
-            temp_tok = TOKENIZER_PATH.with_suffix(".tmp")
-            with open(temp_tok, "wb") as f:
-                f.write(resp_tok.content)
+            temp_tok = tok_path.with_suffix(".tmp")
+            try:
+                resp_tok = requests.get(TOKENIZER_URL, timeout=30)
+                resp_tok.raise_for_status()
+                # Validate valid tokenizer JSON structure before writing to disk
+                _json.loads(resp_tok.content.decode("utf-8"))
+                with open(temp_tok, "wb") as f:
+                    f.write(resp_tok.content)
 
-            if temp_tok.exists():
-                if TOKENIZER_PATH.exists():
-                    TOKENIZER_PATH.unlink()
-                temp_tok.rename(TOKENIZER_PATH)
+                ok_t, reason_t = verify_downloaded_file(temp_tok, min_bytes=50_000)
+                if not ok_t:
+                    logger.error("Semantic tokenizer verification failed: %s", reason_t)
+                    temp_tok.unlink(missing_ok=True)
+                    return False
+                temp_tok.replace(tok_path)
+            except Exception:
+                temp_tok.unlink(missing_ok=True)
+                raise
 
             if progress_callback:
                 progress_callback("Neural Brain ready!", 100)
@@ -166,8 +199,10 @@ class SemanticSceneBrain:
             import onnxruntime as ort
             from tokenizers import Tokenizer
 
+            _, active_model_path, active_tok_path = _resolve_semantic_paths()
+
             # Load tokenizer
-            self._tokenizer = Tokenizer.from_file(str(TOKENIZER_PATH))
+            self._tokenizer = Tokenizer.from_file(str(active_tok_path))
             self._tokenizer.enable_truncation(max_length=128)
             self._tokenizer.enable_padding(length=128)
 
@@ -182,7 +217,7 @@ class SemanticSceneBrain:
                 providers.insert(0, "CUDAExecutionProvider")
 
             self._session = ort.InferenceSession(
-                str(MODEL_PATH),
+                str(active_model_path),
                 sess_options=opts,
                 providers=providers,
             )
