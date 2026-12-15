@@ -21,6 +21,7 @@ from typing import Optional
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from styles.style_packs import resolve_style_pack
+from utils.app_paths import get_fonts_dirs
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +38,8 @@ _WINDOWS_FONT_CANDIDATES: list[tuple[str, str]] = [
     ("Tahoma", "tahoma.ttf"),
 ]
 
-_BUNDLED_FONT_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
-_SYSTEM_FONT_DIRS = [
-    _BUNDLED_FONT_DIR,
-    Path("C:/Windows/Fonts"),
-    Path("/usr/share/fonts/truetype/dejavu"),
-    Path("/usr/share/fonts/truetype/liberation"),
-]
+_SYSTEM_FONT_DIRS = get_fonts_dirs()
+_BUNDLED_FONT_DIR = _SYSTEM_FONT_DIRS[0]
 _BUNDLED_FONT_FILES: list[tuple[str, str]] = [
     ("Caveat", "Caveat.ttf"),
     ("Noto Sans", "NotoSans.ttf"),

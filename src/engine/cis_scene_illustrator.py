@@ -24,6 +24,7 @@ from typing import Any, Optional
 from PIL import Image, ImageDraw, ImageFont
 
 from engine.text_sanitizer import VisualTextSanitizer
+from utils.app_paths import get_fonts_dirs
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,8 @@ ACCENT_BLUE = "#1D70B8"
 ACCENT_GOLD = "#D97706"
 ACCENT_GREEN = "#2A9D8F"
 
-LOCAL_FONT_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+_FONT_CANDIDATES = get_fonts_dirs()
+LOCAL_FONT_DIR = _FONT_CANDIDATES[0]
 WIN_FONT_DIR = Path("C:/Windows/Fonts")
 FONT_DIR = LOCAL_FONT_DIR if (LOCAL_FONT_DIR / "Caveat.ttf").exists() else WIN_FONT_DIR
 

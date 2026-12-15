@@ -12,12 +12,41 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
-# Verified SHA-256 digests for pinned offline model releases (v1.0 Kokoro ONNX).
+# Verified SHA-256 digests for pinned offline model releases and external tools.
 KNOWN_MODEL_SHA256: dict[str, str] = {
     "kokoro-v1.0.int8.onnx": "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB",
     "kokoro-v1.0.fp16.onnx": "F3A290D384FBB27966D462905C71A46CEF9E5FD00516B40DF32A0B4AFE77AC96",
     "voices-v1.0.bin": "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D",
+    "model_quantized.onnx": "AFDB6F1A0E45B715D0BB9B11772F032C399BABD23BFC31FED1C170AFC848BDB1",
+    "tokenizer.json": "DA0E79933B9ED51798A3AE27893D3C5FA4A201126CEF75586296DF9B4D2C62A0",
+    "en_US-lessac-medium.onnx": "5EFE09E69902187827AF646E1A6E9D269DEE769F9877D17B16B1B46EEAAF019F",
+    "en_US-lessac-medium.onnx.json": "EFE19C417BED055F2D69908248C6BA650FA135BC868B0E6ABB3DA181DAB690A0",
+    "ffmpeg-9.1-essentials_build.zip": "B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD",
 }
+
+TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+    "huggingface.co",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs-us-1.huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "aka.ms",
+    "download.visualstudio.microsoft.com",
+    "download.microsoft.com",
+)
+
+
+def is_trusted_download_url(url: str) -> bool:
+    """Validate that *url* uses HTTPS and points to a trusted release host."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    return any(host == h or host.endswith(f".{h}") for h in TRUSTED_DOWNLOAD_HOSTS)
 
 ALLOWED_IMAGE_FORMATS = {"PNG", "JPEG", "WEBP", "BMP"}
 DEFAULT_MAX_IMAGE_PIXELS = 25_000_000

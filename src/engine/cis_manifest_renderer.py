@@ -22,14 +22,11 @@ from typing import Any, Callable, Optional
 from PIL import Image, ImageDraw, ImageFont
 
 from captions.renderer import CaptionRenderer
+from utils.app_paths import get_fonts_dirs
 
 logger = logging.getLogger(__name__)
 
-_FONT_DIRS = (
-    Path(__file__).resolve().parent.parent.parent / "assets" / "fonts",
-    Path("C:/Windows/Fonts"),
-    Path("/usr/share/fonts/truetype/dejavu"),
-)
+_FONT_DIRS = tuple(get_fonts_dirs())
 
 
 def _load_manifest_font(size: int, bold: bool = True, family: str = "noto") -> ImageFont.FreeTypeFont | ImageFont.ImageFont:

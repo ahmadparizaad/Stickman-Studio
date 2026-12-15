@@ -28,11 +28,13 @@ from typing import Any, Optional
 
 from PIL import Image
 
+from utils.app_paths import get_app_data_dir
+
 logger = logging.getLogger(__name__)
 
 # Constants
 DEFAULT_MODEL_ID = "SimianLuo/LCM_Dreamshaper_v7"
-CACHE_DIR = Path.home() / "AppData" / "Local" / "OfflineStickmanStudio" / "cache" / "lcm_backgrounds"
+CACHE_DIR = get_app_data_dir() / "cache" / "lcm_backgrounds"
 
 
 class LCMImageEngine:
@@ -379,8 +381,8 @@ class LCMImageEngine:
         if not object_name.strip():
             return None
 
-        # Check local cache
-        obj_cache_dir = Path("cache") / "lcm_objects"
+        # Check local cache inside per-user AppData (never relative CWD)
+        obj_cache_dir = get_app_data_dir() / "cache" / "lcm_objects"
         obj_cache_dir.mkdir(parents=True, exist_ok=True)
         cache_key = hashlib.md5(f"obj:{object_name}:{style_name}:{width}x{height}".encode("utf-8")).hexdigest()
         cache_path = obj_cache_dir / f"lcm_obj_{cache_key}.png"
@@ -471,8 +473,8 @@ class LCMImageEngine:
         if not thought_text.strip():
             return None
 
-        # Check local cache
-        thought_cache_dir = Path("cache") / "lcm_thoughts"
+        # Check local cache inside per-user AppData (never relative CWD)
+        thought_cache_dir = get_app_data_dir() / "cache" / "lcm_thoughts"
         thought_cache_dir.mkdir(parents=True, exist_ok=True)
         cache_key = hashlib.md5(f"thought:{thought_text}:{style_name}:{width}x{height}".encode("utf-8")).hexdigest()
         cache_path = thought_cache_dir / f"lcm_thought_{cache_key}.png"

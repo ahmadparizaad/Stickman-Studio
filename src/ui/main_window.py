@@ -55,6 +55,7 @@ from ui.style_cards import StyleSelector
 from ui.voice_panel import VoicePanel
 from utils.security_utils import atomic_write_json
 from utils.system_info import get_system_summary
+from utils.version import APP_NAME, APP_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -473,6 +474,8 @@ class MainWindow(QMainWindow):
         # Defer network/system status check cleanly to background thread right after show
         self._status_bar.showMessage("🟢 Stickman Studio Ready • Checking local AI engines…")
         QTimer.singleShot(80, self._check_ollama_status)
+        if bool(self.config.get("check_updates_on_startup", False)):
+            QTimer.singleShot(2500, self._maybe_check_updates_weekly)
 
         # Refresh status periodically without blocking UI (TTL-cached GPU probe inside system_info)
         self._status_timer = QTimer(self)
@@ -556,6 +559,11 @@ class MainWindow(QMainWindow):
 
         self._settings_btn = QPushButton("⚙️  Settings")
         header_row.addWidget(self._settings_btn)
+
+        self._maint_btn = QPushButton("🛠  Repair / Update")
+        self._maint_btn.setToolTip("System diagnostics, dependency repair, and software updates")
+        self._maint_btn.clicked.connect(self._show_maintenance_menu)
+        header_row.addWidget(self._maint_btn)
 
         self._about_btn = QPushButton("ℹ️  About")
         self._about_btn.setStyleSheet(
@@ -1774,8 +1782,9 @@ class MainWindow(QMainWindow):
         self._recent_combo.clear()
         self._recent_combo.addItem("— Select recent project —", "")
         files = sorted(self._projects_dir.glob("project_*.json"), reverse=True)[:12]
-        legacy_dir = Path("projects")
-        if legacy_dir.is_dir():
+        from utils.app_paths import get_install_dir
+        legacy_dir = get_install_dir() / "projects"
+        if legacy_dir.is_dir() and legacy_dir != self._projects_dir:
             files = sorted(list(files) + list(legacy_dir.glob("project_*.json")), key=lambda p: p.name, reverse=True)[:12]
         for f in files:
             try:
@@ -1857,8 +1866,8 @@ class MainWindow(QMainWindow):
         )
         QMessageBox.about(
             self,
-            "About Stickman Studio",
-            "<h2 style='color:#A78BFA; margin-bottom:2px;'>🎬 Stickman Studio</h2>"
+            f"About {APP_NAME}",
+            f"<h2 style='color:#A78BFA; margin-bottom:2px;'>🎬 {APP_NAME} v{APP_VERSION}</h2>"
             "<p><b style='font-size:14px; color:#38BDF8;'>Created by Atharv Hatwar</b><br>"
             "<a style='color:#A78BFA;' href='https://github.com/atharv01h'>GitHub Profile (@atharv01h)</a> &bull; "
             "<a style='color:#38BDF8;' href='https://github.com/atharv01h/Stickman-Studio'>Repository</a></p>"
@@ -1876,6 +1885,46 @@ class MainWindow(QMainWindow):
             "</ul>"
             + license_html
         )
+
+    def _show_maintenance_menu(self) -> None:
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        act_diag = menu.addAction("🩺 System Diagnostics")
+        act_rep = menu.addAction("🛠 Repair / Verify Dependencies & Models")
+        act_upd = menu.addAction("🔄 Check for Updates (GitHub Releases)")
+        chosen = menu.exec(self._maint_btn.mapToGlobal(self._maint_btn.rect().bottomLeft()))
+        if chosen == act_diag:
+            from ui.diagnostics_dialog import DiagnosticsDialog
+            DiagnosticsDialog(self).exec()
+        elif chosen == act_rep:
+            from ui.setup_repair_dialog import SetupRepairDialog
+            SetupRepairDialog(mode="repair", parent=self).exec()
+            self._populate_voices()
+        elif chosen == act_upd:
+            from ui.update_dialog import UpdateDialog
+            UpdateDialog(self).exec()
+
+    def _maybe_check_updates_weekly(self) -> None:
+        """Optional lightweight weekly check (never continuous polling)."""
+        now = time.time()
+        last = float(self.config.get("last_update_check_ts", 0) or 0)
+        if now - last < 7 * 86400:
+            return
+        self.config.set("last_update_check_ts", now)
+
+        class _SilentUpdateWorker(QThread):
+            found = Signal(object)
+            def run(self) -> None:
+                from utils.updater import check_latest_release
+                info = check_latest_release(timeout=5.0)
+                if info.update_available:
+                    self.found.emit(info)
+
+        self._upd_worker = _SilentUpdateWorker(self)
+        self._upd_worker.found.connect(lambda info: self._status_bar.showMessage(
+            f"🔄 Update available: v{info.latest_version} — click '🛠 Repair / Update' to review."
+        ))
+        self._upd_worker.start()
 
     def _check_ollama_status(self) -> None:
         if self._status_worker is not None and self._status_worker.isRunning():
@@ -2062,6 +2111,8 @@ class MainWindow(QMainWindow):
             self._gen_thread.wait(3000)
         if self._script_thread and self._script_thread.isRunning():
             self._script_thread.wait(1500)
+        if getattr(self, "_upd_worker", None) and self._upd_worker.isRunning():
+            self._upd_worker.wait(1000)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self.cleanup_workers()

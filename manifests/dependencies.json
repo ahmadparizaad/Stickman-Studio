@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "dependencies": {
+    "vc_redist_x64": {
+      "id": "vc_redist_x64",
+      "name": "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
+      "version": "14.40+",
+      "required": true,
+      "type": "installer",
+      "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+      "filename": "vc_redist.x64.exe",
+      "size_bytes": 25635768,
+      "verify_method": "authenticode",
+      "expected_signer": "Microsoft Corporation",
+      "license": "Microsoft Software License Terms",
+      "notes": "Installed only if missing or older than 14.36 on clean Windows."
+    },
+    "ffmpeg_win64": {
+      "id": "ffmpeg_win64",
+      "name": "FFmpeg & FFprobe 9.1 Essentials (Win64)",
+      "version": "9.1",
+      "required": true,
+      "type": "zip_binaries",
+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+      "filename": "ffmpeg-9.1-essentials_build.zip",
+      "size_bytes": 119467219,
+      "sha256": "B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD",
+      "extract_binaries": [
+        "ffmpeg.exe",
+        "ffprobe.exe"
+      ],
+      "license": "GPL-3.0-or-later",
+      "notes": "Used as external subprocess for H.264/NVENC video encoding and audio mixing."
+    }
+  }
+}
+

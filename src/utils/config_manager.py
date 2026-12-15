@@ -9,14 +9,26 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .app_paths import (
+    get_app_data_dir,
+    get_default_output_dir,
+    get_models_base_dir,
+    get_semantic_dir as _resolve_semantic_dir,
+    is_frozen,
+)
 from .security_utils import atomic_write_json
+from .version import APP_VERSION
 
 
 class ConfigManager:
     """Manages application settings and project history."""
 
     DEFAULT_SETTINGS = {
-        "version": "1.0.0",
+        "version": APP_VERSION,
+        "first_launch_completed": False,
+        "hardware_auto_configured": False,
+        "check_updates_on_startup": False,
+        "last_update_check_ts": 0,
         # LLM settings
         "llm_model": "auto",
         "llm_context_window": 2048,
@@ -74,7 +86,7 @@ class ConfigManager:
         "brand_accent_color": "#F59E0B",
         "brand_kit_preset": "Default",
         # Output settings
-        "output_dir": str(Path(__file__).resolve().parent.parent.parent / "output"),
+        "output_dir": str(get_default_output_dir()),
         # Performance settings
         "max_render_ram_gb": 3,
         "frame_batch_size": 48,
@@ -93,8 +105,9 @@ class ConfigManager:
     }
 
     def __init__(self, app_data_dir: str = None):
+        self._custom_app_data = app_data_dir is not None
         if app_data_dir is None:
-            app_data_dir = str(Path.home() / "AppData" / "Local" / "OfflineStickmanStudio")
+            app_data_dir = str(get_app_data_dir())
         self.app_data_dir = Path(app_data_dir)
         self.config_path = self.app_data_dir / "settings.json"
         self._settings: dict = {}
@@ -161,12 +174,23 @@ class ConfigManager:
         self._save()
 
     def get_models_dir(self) -> str:
-        d = self.app_data_dir / "models"
+        if self._custom_app_data:
+            d = self.app_data_dir / "models"
+        else:
+            d = get_models_base_dir(self.app_data_dir)
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
 
     def get_voices_dir(self) -> str:
-        d = self.app_data_dir / "voices"
+        if self._custom_app_data:
+            d = self.app_data_dir / "voices"
+        else:
+            # Prefer configured models_dir when Kokoro/Piper models reside there, else app_data_dir/voices
+            models_base = get_models_base_dir(self.app_data_dir)
+            if (models_base / "kokoro").is_dir() or (models_base / "piper").is_dir():
+                d = models_base
+            else:
+                d = self.app_data_dir / "voices"
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
 
@@ -181,7 +205,10 @@ class ConfigManager:
         return str(d)
 
     def get_semantic_dir(self) -> str:
-        d = self.app_data_dir / "models" / "semantic"
+        if self._custom_app_data:
+            d = self.app_data_dir / "models" / "semantic"
+        else:
+            d = _resolve_semantic_dir(self.app_data_dir)
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
 
@@ -243,20 +270,30 @@ class ConfigManager:
         return {"removed_files": removed_files, "freed_bytes": freed_bytes}
 
     def get_output_dir(self) -> str:
-        fallback = Path(__file__).resolve().parent.parent.parent / "output"
+        fallback = (
+            Path.home() / "Videos" / "Stickman Studio"
+            if is_frozen()
+            else get_default_output_dir()
+        )
         configured = self._settings.get("output_dir") or str(fallback)
         d = Path(configured)
         try:
             d.mkdir(parents=True, exist_ok=True)
-            # Quick write check in case folder is protected by Windows Controlled Folder Access
+            # Quick write check in case folder is protected by Windows Controlled Folder Access or Program Files ACL
             probe = d / ".write_test"
             probe.touch(exist_ok=True)
             probe.unlink(missing_ok=True)
             return str(d)
         except OSError as e:
-            print(f"[Config] Output directory '{d}' not writable ({e}); falling back to '{fallback}'.")
-            fallback.mkdir(parents=True, exist_ok=True)
-            self._settings["output_dir"] = str(fallback)
+            alt = self.app_data_dir / "output"
+            target_fb = fallback if fallback != d else alt
+            try:
+                target_fb.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                target_fb = alt
+                target_fb.mkdir(parents=True, exist_ok=True)
+            print(f"[Config] Output directory '{d}' not writable ({e}); falling back to '{target_fb}'.")
+            self._settings["output_dir"] = str(target_fb)
             self._save()
-            return str(fallback)
+            return str(target_fb)
 

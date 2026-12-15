@@ -36,6 +36,8 @@ venv.bak/
 # Packaging / Distribution
 dist/
 build/
+release/
+.build_venv/
 *.egg-info/
 *.egg
 

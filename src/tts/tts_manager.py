@@ -23,6 +23,7 @@ import wave
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from utils.app_paths import find_ffmpeg_binary, get_install_dir, get_kokoro_search_dirs, get_models_base_dir
 from utils.security_utils import strip_speaker_prefix, verify_downloaded_file
 
 logger = logging.getLogger(__name__)
@@ -113,11 +114,7 @@ class TTSManager:
 
     def __init__(self, models_dir: str, ffmpeg_path: str = "ffmpeg") -> None:
         self.models_dir: str = models_dir
-        if ffmpeg_path == "ffmpeg" and not shutil.which("ffmpeg"):
-            candidate = r"C:\ffmpeg\bin\ffmpeg.exe"
-            self.ffmpeg_path = candidate if os.path.exists(candidate) else "ffmpeg"
-        else:
-            self.ffmpeg_path = ffmpeg_path
+        self.ffmpeg_path = find_ffmpeg_binary() if ffmpeg_path == "ffmpeg" else ffmpeg_path
         os.makedirs(models_dir, exist_ok=True)
         os.makedirs(os.path.join(models_dir, "kokoro"), exist_ok=True)
         os.makedirs(os.path.join(models_dir, "piper"), exist_ok=True)
@@ -130,16 +127,8 @@ class TTSManager:
     # ------------------------------------------------------------------
 
     def _find_kokoro_files(self) -> tuple[Optional[str], Optional[str]]:
-        """Locate kokoro ONNX model + voices bin in models_dir or project assets."""
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        search_dirs = [
-            Path(self.models_dir) / "kokoro",
-            Path(self.models_dir),
-            repo_root / "models" / "kokoro",
-            repo_root / "assets" / "voices" / "kokoro",
-            Path("assets/voices/kokoro"),
-            Path("models/kokoro"),
-        ]
+        """Locate kokoro ONNX model + voices bin in configured models_dir, AppData, or install dir."""
+        search_dirs = get_kokoro_search_dirs(Path(self.models_dir))
         model_names = ("kokoro-v1.0.fp16.onnx", "kokoro-v1.0.int8.onnx", "kokoro-v1.0.onnx", "kokoro-v0_19.onnx")
         voice_names = ("voices-v1.0.bin", "voices.bin", "voices.json")
 
@@ -185,11 +174,14 @@ class TTSManager:
         if not self.is_piper_package_installed():
             return []
 
+        inst_dir = get_install_dir()
+        m_base = get_models_base_dir()
         search_dirs = [
             Path(self.models_dir) / "piper",
-            Path("assets/voices/piper"),
-            Path("assets/voices"),
-            Path("models/piper"),
+            m_base / "piper",
+            inst_dir / "models" / "piper",
+            inst_dir / "assets" / "voices" / "piper",
+            inst_dir / "assets" / "voices",
         ]
         discovered: list[dict] = []
         seen_ids: set[str] = set()

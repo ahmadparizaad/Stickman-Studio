@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "lightweight": {
+      "label": "Lightweight (Low RAM / Fast Install)",
+      "description": "Core Studio + FFmpeg + Windows SAPI Offline Voices. Skips large AI weights.",
+      "components": ["ffmpeg_win64"]
+    },
+    "recommended": {
+      "label": "Recommended (Balanced Quality & Speed)",
+      "description": "Core Studio + FFmpeg + Kokoro-82M INT8 (54 Voices) + Neural Semantic Brain (MiniLM-L6).",
+      "components": ["ffmpeg_win64", "kokoro_int8", "semantic_brain"]
+    },
+    "advanced": {
+      "label": "Advanced (High-Precision Voices + Extra Voice Pack)",
+      "description": "Core Studio + FFmpeg + Kokoro-82M FP16 + Neural Semantic Brain + Piper US English Voice.",
+      "components": ["ffmpeg_win64", "kokoro_fp16", "semantic_brain", "piper_lessac_en"]
+    },
+    "core_only": {
+      "label": "App Only (Offline / Configure Later)",
+      "description": "Installs only Stickman Studio binaries; download FFmpeg or AI models later from Settings.",
+      "components": []
+    }
+  },
+  "models": {
+    "kokoro_int8": {
+      "id": "kokoro_int8",
+      "name": "Kokoro-82M Neural Voices (INT8 Quantized)",
+      "version": "1.0",
+      "target_subdir": "kokoro",
+      "license": "Apache-2.0",
+      "source_url": "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0",
+      "files": [
+        {
+          "filename": "kokoro-v1.0.int8.onnx",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
+          "size_bytes": 92361271,
+          "sha256": "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB"
+        },
+        {
+          "filename": "voices-v1.0.bin",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+          "size_bytes": 28214398,
+          "sha256": "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D"
+        }
+      ]
+    },
+    "kokoro_fp16": {
+      "id": "kokoro_fp16",
+      "name": "Kokoro-82M Neural Voices (FP16 High Precision)",
+      "version": "1.0",
+      "target_subdir": "kokoro",
+      "license": "Apache-2.0",
+      "source_url": "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0",
+      "files": [
+        {
+          "filename": "kokoro-v1.0.fp16.onnx",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.fp16.onnx",
+          "size_bytes": 177464787,
+          "sha256": "F3A290D384FBB27966D462905C71A46CEF9E5FD00516B40DF32A0B4AFE77AC96"
+        },
+        {
+          "filename": "voices-v1.0.bin",
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+          "size_bytes": 28214398,
+          "sha256": "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D"
+        }
+      ]
+    },
+    "semantic_brain": {
+      "id": "semantic_brain",
+      "name": "In-Process Neural Semantic Brain (all-MiniLM-L6-v2 INT8)",
+      "version": "1.0",
+      "target_subdir": "semantic",
+      "license": "Apache-2.0",
+      "source_url": "https://huggingface.co/Xenova/all-MiniLM-L6-v2",
+      "files": [
+        {
+          "filename": "model_quantized.onnx",
+          "url": "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx",
+          "size_bytes": 22972370,
+          "sha256": "AFDB6F1A0E45B715D0BB9B11772F032C399BABD23BFC31FED1C170AFC848BDB1"
+        },
+        {
+          "filename": "tokenizer.json",
+          "url": "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json",
+          "size_bytes": 711661,
+          "sha256": "DA0E79933B9ED51798A3AE27893D3C5FA4A201126CEF75586296DF9B4D2C62A0"
+        }
+      ]
+    },
+    "piper_lessac_en": {
+      "id": "piper_lessac_en",
+      "name": "Piper TTS Voice — US English Lessac Medium",
+      "version": "1.0",
+      "target_subdir": "piper",
+      "license": "MIT",
+      "source_url": "https://huggingface.co/rhasspy/piper-voices",
+      "files": [
+        {
+          "filename": "en_US-lessac-medium.onnx",
+          "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+          "size_bytes": 63201294,
+          "sha256": "5EFE09E69902187827AF646E1A6E9D269DEE769F9877D17B16B1B46EEAAF019F"
+        },
+        {
+          "filename": "en_US-lessac-medium.onnx.json",
+          "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
+          "size_bytes": 4885,
+          "sha256": "EFE19C417BED055F2D69908248C6BA650FA135BC868B0E6ABB3DA181DAB690A0"
+        }
+      ]
+    }
+  }
+}
+

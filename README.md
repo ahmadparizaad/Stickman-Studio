@@ -375,14 +375,25 @@ Designed specifically to operate efficiently within tight hardware envelopes:
 |---|---|---|
 | **Operating System** | Windows 10 (64-bit) | Windows 11 (64-bit) |
 | **Processor** | Intel Core i5 / AMD Ryzen 3 | AMD Ryzen 5 / Intel Core i7 |
-| **System RAM** | 8 GB RAM | 8 GB – 16 GB RAM |
+| **System RAM** | 4 GB (Lightweight) / 8 GB (Recommended) | 8 GB – 16 GB RAM |
 | **Graphics Card** | Integrated Graphics (CPU Mode) | NVIDIA GPU (4+ GB VRAM, NVENC) |
-| **Python** | Python 3.11+ | Python 3.11 – 3.14 |
-| **Disk Space** | 4 GB free space | 8 GB free space (for models & videos) |
+| **Python (Installer)** | **Not Required** (Self-contained runtime) | Built into `StickmanStudio-Setup-v2.7.0-x64.exe` |
+| **Python (From Source)** | Python 3.11+ | Python 3.12 – 3.14 |
+| **Disk Space** | ~300 MB (Lightweight) – ~650 MB (Recommended) | 4+ GB free space (for models & exported videos) |
 
 ---
 
-## 🚀 Quick Start Guide
+## 📦 Download & Install for Windows (Recommended — Zero Coding Required)
+
+1. Download **`StickmanStudio-Setup-v2.7.0-x64.exe`** and **`SHA256SUMS.txt`** from **[GitHub Releases](https://github.com/atharv01h/Stickman-Studio/releases)**.
+2. Double-click the setup executable *(if Windows SmartScreen prompts for an unsigned open-source installer, verify the SHA-256 hash against `SHA256SUMS.txt` and choose **More info → Run anyway**)*.
+3. Choose any installation drive (`C:`, `D:`, `E:`), pick an installation profile (**Lightweight ~114 MB**, **Recommended ~252 MB**, or **Advanced ~333 MB** download), and optionally choose a separate drive for AI models.
+4. The installer automatically detects hardware, reuses compatible FFmpeg/models, downloads missing components with pause/resume and SHA-256 verification, and creates your Desktop & Start Menu shortcuts.
+5. **Updates & Repair:** Click **🛠 Repair / Update** inside the app to check GitHub Releases for updates (preserving all settings and AI models) or repair missing dependencies. See [INSTALLATION.md](INSTALLATION.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md), and [SECURITY.md](SECURITY.md).
+
+---
+
+## 🛠️ Developer Quick Start (Run From Source)
 
 ### 1. Clone the Repository
 

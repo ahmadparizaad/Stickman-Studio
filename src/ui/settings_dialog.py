@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from utils.system_info import get_system_summary
+from utils.version import APP_VERSION
 
 DIALOG_STYLE = """
 QDialog { background: #0A0E17; color: #F1F5F9; }
@@ -453,6 +454,23 @@ class SettingsDialog(QDialog):
         self._unload_llm_check.setChecked(True)
         layout.addWidget(self._unload_llm_check)
 
+        self._auto_update_check = QCheckBox("Check GitHub Releases for app updates once per week on startup")
+        self._auto_update_check.setChecked(False)
+        layout.addWidget(self._auto_update_check)
+
+        maint_grp = QGroupBox("Diagnostics, Repair & Updates")
+        mg = QHBoxLayout(maint_grp)
+        diag_btn = QPushButton("🩺 System Diagnostics")
+        diag_btn.clicked.connect(self._open_diagnostics)
+        mg.addWidget(diag_btn)
+        rep_btn = QPushButton("🛠 Repair / Verify Dependencies")
+        rep_btn.clicked.connect(self._open_repair)
+        mg.addWidget(rep_btn)
+        upd_btn = QPushButton("🔄 Check for Updates")
+        upd_btn.clicked.connect(self._open_updater)
+        mg.addWidget(upd_btn)
+        layout.addWidget(maint_grp)
+
         storage_grp = QGroupBox("Storage & Cache Cleanup")
         stg = QVBoxLayout(storage_grp)
         self._storage_lbl = QLabel("Inspecting LocalAppData storage…")
@@ -515,7 +533,7 @@ class SettingsDialog(QDialog):
         ag = QVBoxLayout(about_group)
 
         lines = [
-            ("Version", "1.0.0"),
+            ("Version", APP_VERSION),
             ("Creator", "Atharv Hatwar"),
             ("Profile", "https://github.com/atharv01h"),
             ("Repository", "https://github.com/atharv01h/Stickman-Studio"),
@@ -903,8 +921,23 @@ class SettingsDialog(QDialog):
         self._ram_slider.setValue(int(s.get("max_render_ram_gb", 3)))
         self._batch_slider.setValue(int(s.get("frame_batch_size", 48)))
         self._unload_llm_check.setChecked(bool(s.get("unload_llm_after_planning", True)))
+        self._auto_update_check.setChecked(bool(s.get("check_updates_on_startup", False)))
         self._editor_badge_check.setChecked(bool(s.get("enable_editor_badge", False)))
         self._export_srt_check.setChecked(bool(s.get("auto_export_srt", True)))
+
+    def _open_diagnostics(self) -> None:
+        from ui.diagnostics_dialog import DiagnosticsDialog
+        DiagnosticsDialog(self).exec()
+
+    def _open_repair(self) -> None:
+        from ui.setup_repair_dialog import SetupRepairDialog
+        SetupRepairDialog(mode="repair", parent=self).exec()
+        self._refresh_runtime_statuses()
+        self.voices_updated.emit()
+
+    def _open_updater(self) -> None:
+        from ui.update_dialog import UpdateDialog
+        UpdateDialog(self).exec()
 
     def get_settings(self) -> dict:
         res_labels = ["1080p", "720p"]
@@ -927,4 +960,5 @@ class SettingsDialog(QDialog):
             "max_render_ram_gb": self._ram_slider.value(),
             "frame_batch_size": self._batch_slider.value(),
             "unload_llm_after_planning": self._unload_llm_check.isChecked(),
+            "check_updates_on_startup": self._auto_update_check.isChecked(),
         }

@@ -29,6 +29,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from utils.app_paths import get_app_data_dir, get_install_dir, get_semantic_dir
 from utils.security_utils import verify_downloaded_file
 
 logger = logging.getLogger(__name__)
@@ -38,20 +39,27 @@ MODEL_URL = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/mo
 TOKENIZER_URL = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"
 EXPECTED_MODEL_SIZE = 22972370  # ~22.9 MB
 
-# Prefer per-user LocalAppData storage for downloads; preserve read compatibility with legacy REPO_ROOT/models/semantic
-APPDATA_SEMANTIC_DIR = Path.home() / "AppData" / "Local" / "OfflineStickmanStudio" / "models" / "semantic"
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+# Prefer configured model storage / per-user LocalAppData; preserve read compatibility with install/repo dir
+APPDATA_SEMANTIC_DIR = get_semantic_dir()
+REPO_ROOT = get_install_dir()
 LEGACY_SEMANTIC_DIR = REPO_ROOT / "models" / "semantic"
 
 
 def _resolve_semantic_paths() -> tuple[Path, Path, Path]:
-    """Return active (semantic_dir, model_path, tokenizer_path), reading legacy folder if already populated."""
-    for base in (APPDATA_SEMANTIC_DIR, LEGACY_SEMANTIC_DIR):
+    """Return active (semantic_dir, model_path, tokenizer_path), reading configured or legacy dirs."""
+    candidates = [
+        get_semantic_dir(),
+        get_app_data_dir() / "models" / "semantic",
+        get_install_dir() / "models" / "semantic",
+        LEGACY_SEMANTIC_DIR,
+    ]
+    for base in candidates:
         mp = base / "model_quantized.onnx"
         tp = base / "tokenizer.json"
         if mp.exists() and tp.exists() and mp.stat().st_size > 10_000_000:
             return base, mp, tp
-    return APPDATA_SEMANTIC_DIR, APPDATA_SEMANTIC_DIR / "model_quantized.onnx", APPDATA_SEMANTIC_DIR / "tokenizer.json"
+    target = get_semantic_dir()
+    return target, target / "model_quantized.onnx", target / "tokenizer.json"
 
 
 SEMANTIC_DIR, MODEL_PATH, TOKENIZER_PATH = _resolve_semantic_paths()
@@ -107,7 +115,7 @@ class SemanticSceneBrain:
         import requests
 
         try:
-            target_dir = APPDATA_SEMANTIC_DIR
+            target_dir = get_semantic_dir()
             target_dir.mkdir(parents=True, exist_ok=True)
             model_path = target_dir / "model_quantized.onnx"
             tok_path = target_dir / "tokenizer.json"

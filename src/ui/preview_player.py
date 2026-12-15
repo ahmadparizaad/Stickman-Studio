@@ -57,27 +57,18 @@ _FFMPEG_TIMEOUT = 60  # seconds for frame extraction
 
 
 def _find_ffmpeg(preferred: Optional[str] = None) -> Optional[str]:
-    """Return path to ffmpeg executable, checking common Windows locations."""
+    """Return path to ffmpeg executable, checking install dir, PATH, and standard Windows locations."""
     if preferred and os.path.isfile(preferred):
         return preferred
-    candidates = [
-        shutil.which("ffmpeg"),
-        os.path.join(os.getcwd(), "ffmpeg", "ffmpeg.exe"),
-        r"C:\ffmpeg\bin\ffmpeg.exe",
-        r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-    ]
-    for c in candidates:
-        if c and os.path.isfile(c):
-            return c
-    return None
+    from utils.app_paths import find_ffmpeg_binary
+    cand = find_ffmpeg_binary()
+    return cand if os.path.isfile(cand) or shutil.which(cand) else None
 
 
 def _find_ffprobe(ffmpeg_path: Optional[str] = None) -> Optional[str]:
-    if ffmpeg_path:
-        sibling = os.path.join(os.path.dirname(ffmpeg_path), "ffprobe.exe")
-        if os.path.isfile(sibling):
-            return sibling
-    return shutil.which("ffprobe") or (r"C:\ffmpeg\bin\ffprobe.exe" if os.path.isfile(r"C:\ffmpeg\bin\ffprobe.exe") else None)
+    from utils.app_paths import find_ffprobe_binary
+    cand = find_ffprobe_binary(ffmpeg_path)
+    return cand if os.path.isfile(cand) or shutil.which(cand) else None
 
 
 def _get_video_duration(path: str, ffmpeg_path: Optional[str] = None) -> float:

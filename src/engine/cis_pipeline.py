@@ -23,10 +23,12 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from utils.app_paths import find_ffmpeg_binary, find_ffprobe_binary, get_install_dir
+
 logger = logging.getLogger(__name__)
 
 # Optional Autopilot Node.js engine (only when local repo script or env override exists)
-_local_autopilot = Path(__file__).resolve().parent.parent.parent / "scripts" / "autopilot.mjs"
+_local_autopilot = get_install_dir() / "scripts" / "autopilot.mjs"
 _env_autopilot_raw = os.environ.get("STICKMAN_AUTOPILOT_JS", "").strip()
 _env_autopilot = Path(_env_autopilot_raw) if _env_autopilot_raw else None
 
@@ -37,7 +39,7 @@ elif _env_autopilot is not None and _env_autopilot.exists():
     AUTOPILOT_SCRIPT = _env_autopilot
     AUTOPILOT_DIR = _env_autopilot.parent.parent
 else:
-    AUTOPILOT_DIR = Path(__file__).resolve().parent.parent.parent
+    AUTOPILOT_DIR = get_install_dir()
     AUTOPILOT_SCRIPT = AUTOPILOT_DIR / "scripts" / "autopilot.mjs"
 
 FFMPEG_DIR = r"C:\ffmpeg\bin"
@@ -45,45 +47,22 @@ FFMPEG_DIR = r"C:\ffmpeg\bin"
 
 def _resolve_ffmpeg_bin() -> str:
     """Resolve bundled ./ffmpeg/ffmpeg.exe, system PATH ffmpeg, or C:/ffmpeg/bin/ffmpeg.exe."""
-    repo_ffmpeg = Path(__file__).resolve().parent.parent.parent / "ffmpeg" / "ffmpeg.exe"
-    if repo_ffmpeg.exists():
-        return str(repo_ffmpeg)
-    on_path = shutil.which("ffmpeg")
-    if on_path:
-        return on_path
-    sys_win = Path(FFMPEG_DIR) / "ffmpeg.exe"
-    if sys_win.exists():
-        return str(sys_win)
-    return "ffmpeg"
+    return find_ffmpeg_binary()
 
 
 def _get_env_with_ffmpeg() -> dict[str, str]:
-    """Ensure ffmpeg/ffprobe from local ffmpeg or C:/ffmpeg/bin is in PATH for Node and subprocesses with GPU NVENC enabled."""
+    """Ensure ffmpeg/ffprobe from install dir or C:/ffmpeg/bin is in PATH for subprocesses with GPU NVENC enabled."""
     env = os.environ.copy()
     current_path = env.get("PATH", "")
-    repo_ffmpeg = Path(__file__).resolve().parent.parent.parent / "ffmpeg"
+    repo_ffmpeg = get_install_dir() / "ffmpeg"
     if repo_ffmpeg.exists() and str(repo_ffmpeg).lower() not in current_path.lower():
         current_path = f"{repo_ffmpeg};{current_path}"
     if FFMPEG_DIR.lower() not in current_path.lower() and os.path.exists(FFMPEG_DIR):
         current_path = f"{FFMPEG_DIR};{current_path}"
     env["PATH"] = current_path
 
-    local_ffmpeg_exe = repo_ffmpeg / "ffmpeg.exe"
-    local_ffprobe_exe = repo_ffmpeg / "ffprobe.exe"
-    if local_ffmpeg_exe.exists():
-        env["FFMPEG"] = str(local_ffmpeg_exe)
-    elif os.path.exists(os.path.join(FFMPEG_DIR, "ffmpeg.exe")):
-        env["FFMPEG"] = os.path.join(FFMPEG_DIR, "ffmpeg.exe")
-    else:
-        env["FFMPEG"] = shutil.which("ffmpeg") or "ffmpeg"
-
-    if local_ffprobe_exe.exists():
-        env["FFPROBE"] = str(local_ffprobe_exe)
-    elif os.path.exists(os.path.join(FFMPEG_DIR, "ffprobe.exe")):
-        env["FFPROBE"] = os.path.join(FFMPEG_DIR, "ffprobe.exe")
-    else:
-        env["FFPROBE"] = shutil.which("ffprobe") or "ffprobe"
-
+    env["FFMPEG"] = find_ffmpeg_binary()
+    env["FFPROBE"] = find_ffprobe_binary(env["FFMPEG"])
     env["USE_NVENC"] = "1"
     return env
 

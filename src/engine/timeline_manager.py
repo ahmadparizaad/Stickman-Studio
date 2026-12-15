@@ -353,12 +353,8 @@ class CentralTimelineManager:
             return False, f"File not found: {video_path}", {}
 
         # Run ffprobe to get exact stream durations
-        repo_ffprobe = Path(__file__).resolve().parent.parent.parent / "ffmpeg" / "ffprobe.exe"
-        ffprobe_bin = (
-            shutil.which("ffprobe")
-            or (str(repo_ffprobe) if repo_ffprobe.exists() else None)
-            or (r"C:\ffmpeg\bin\ffprobe.exe" if os.path.exists(r"C:\ffmpeg\bin\ffprobe.exe") else "ffprobe")
-        )
+        from utils.app_paths import find_ffprobe_binary
+        ffprobe_bin = find_ffprobe_binary()
         cmd = [
             ffprobe_bin,
             "-v", "quiet",

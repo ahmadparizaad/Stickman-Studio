@@ -34,10 +34,9 @@ from styles.style_packs import (
     STYLE_PACKS,
     resolve_style_pack,
 )
+from utils.app_paths import get_app_data_dir
 
-_PREVIEW_CACHE_DIR = Path(
-    os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
-) / "OfflineStickmanStudio" / "style_previews_v6"
+_PREVIEW_CACHE_DIR = get_app_data_dir() / "style_previews_v6"
 
 _GALLERY_QSS = """
 QScrollArea { border: none; background: transparent; }
