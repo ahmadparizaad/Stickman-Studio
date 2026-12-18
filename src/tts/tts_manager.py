@@ -121,6 +121,15 @@ class TTSManager:
 
         self._kokoro_onnx = None
         self._sapi_voices_cache: Optional[list[dict]] = None
+        self._pronunciation_map: dict[str, str] = {}
+
+    def set_pronunciation_map(self, mapping: Optional[dict[str, str]]) -> None:
+        """Register custom pronunciation substitutions (term -> spoken phonetic form)."""
+        self._pronunciation_map = {
+            str(k).strip(): str(v).strip()
+            for k, v in (mapping or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
 
     # ------------------------------------------------------------------
     # Backend & model availability probes
@@ -336,8 +345,7 @@ foreach ($v in $s.GetInstalledVoices()) {
                 return None
             if voices_path.endswith(".bin"):
                 import numpy as np
-                data = np.load(voices_path, allow_pickle=False)
-                if hasattr(data, "files"):
+                with np.load(voices_path, allow_pickle=False) as data:
                     return set(data.files)
             elif voices_path.endswith(".json"):
                 with open(voices_path, "r", encoding="utf-8") as fh:
@@ -404,9 +412,22 @@ foreach ($v in $s.GetInstalledVoices()) {
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _prepare_text_for_voice(text: str, language: str) -> str:
-        """Clean punctuation, normalize spoken symbols (e.g. 24/7 -> 24 by 7), and format text."""
+    def _prepare_text_for_voice(
+        text: str,
+        language: str,
+        pronunciation_map: Optional[dict[str, str]] = None,
+    ) -> str:
+        """Clean punctuation, apply custom vocabulary, handle Devanagari & Hinglish symbols."""
         cleaned = re.sub(r"\s+", " ", text).strip()
+        if pronunciation_map:
+            for term, spoken in sorted(pronunciation_map.items(), key=lambda kv: -len(kv[0])):
+                if term:
+                    cleaned = re.sub(rf"\b{re.escape(term)}\b", spoken, cleaned, flags=re.IGNORECASE)
+
+        # Normalize Devanagari sentence danda/double-danda and digits for offline Hindi/Marathi/Hinglish clarity
+        cleaned = cleaned.replace("॥", ".").replace("।", ".")
+        dev_digits = str.maketrans("०१२३४५६७८९", "0123456789")
+        cleaned = cleaned.translate(dev_digits)
         lang_lower = (language or "en").lower()
 
         # 1. 24/7 and ratios
@@ -455,6 +476,7 @@ foreach ($v in $s.GetInstalledVoices()) {
         speed: float = 1.0,
         pitch: float = 0.0,
         output_path: Optional[str] = None,
+        emotion: str = "",
     ) -> Optional[str]:
         """
         Synthesize *text* locally and save as WAV to *output_path*.
@@ -479,7 +501,19 @@ foreach ($v in $s.GetInstalledVoices()) {
 
         backend = voice_info["backend"] if voice_info else "sapi"
         lang = voice_info.get("language", "en") if voice_info else "en"
-        prepared = self._prepare_text_for_voice(text, lang)
+        prepared = self._prepare_text_for_voice(text, lang, self._pronunciation_map)
+
+        # Emotion-aware acoustic inflection (respecting explicit bounds)
+        emo_u = (emotion or "").upper()
+        if emo_u in ("EXCITED", "HAPPY", "PROUD"):
+            speed = min(1.8, speed * 1.05)
+            pitch = max(-5.0, min(5.0, pitch + 0.5))
+        elif emo_u in ("SAD", "FEAR", "NERVOUS"):
+            speed = max(0.6, speed * 0.93)
+            pitch = max(-5.0, min(5.0, pitch - 0.6))
+        elif emo_u == "ANGRY":
+            speed = min(1.8, speed * 1.06)
+            pitch = max(-5.0, min(5.0, pitch - 0.4))
 
         raw_path = output_path if abs(pitch) < 0.1 else f"{output_path}.raw.wav"
         success = False
@@ -600,8 +634,12 @@ foreach ($v in $s.GetInstalledVoices()) {
                 speed_info = sess_inputs.get("speed")
                 speed_is_int = speed_info is not None and "int" in speed_info.type.lower()
 
+                # Capture the session and tokenizer, not the owning model. A reference
+                # cycle otherwise leaves the voice archive open until cyclic GC.
+                tokenizer, session = kokoro_inst.tokenizer, kokoro_inst.sess
+
                 def _dynamic_create_audio(phonemes: str, voice, speed: float = 1.0):
-                    tokens = np.array(kokoro_inst.tokenizer.tokenize(phonemes[:510]), dtype=np.int64)
+                    tokens = np.array(tokenizer.tokenize(phonemes[:510]), dtype=np.int64)
                     v = voice[len(tokens)]
                     t_in = [[0, *tokens, 0]]
                     sp = (
@@ -614,7 +652,7 @@ foreach ($v in $s.GetInstalledVoices()) {
                         "style": np.array(v, dtype=np.float32),
                         "speed": sp,
                     }
-                    return kokoro_inst.sess.run(None, inputs)[0], 24000
+                    return session.run(None, inputs)[0], 24000
 
                 kokoro_inst._create_audio = _dynamic_create_audio
                 self._kokoro_onnx = kokoro_inst

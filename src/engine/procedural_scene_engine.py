@@ -477,6 +477,12 @@ _CAMERAS = ["ZOOM_IN", "MEDIUM", "CLOSE", "WIDE", "PAN_RIGHT", "PAN_LEFT", "ZOOM
 _BACKGROUNDS = ["OFFICE", "STREET", "HOME", "PARK", "CITY", "ABSTRACT", "CLASSROOM", "MOUNTAIN", "STAGE", "LIBRARY", "CAFE", "CAVE", "BEDROOM", "FITNESS_GYM", "GALLERY", "MIND", "FINANCE"]
 
 
+def _mentions(text, phrases):
+    """Match complete words and common inflections, avoiding e.g. hop in hope."""
+    return any(re.search(r"(?<!\w)" + re.escape(term.strip()) + r"(?:s|es|ed|ing)?(?!\w)", text)
+               for term in phrases)
+
+
 class ProceduralSceneEngine:
     """
     Embedded In-Process AI Scene Planner & Director.
@@ -519,7 +525,7 @@ class ProceduralSceneEngine:
         for key, meta in PHYSICAL_METAPHORS.items():
             score = 0.0
             for kw in meta["keywords"]:
-                if kw in text_lower:
+                if _mentions(text_lower, (kw,)):
                     score += 5.0 if " " in kw else 3.0
             for prev in self.history[-3:]:
                 if prev.get("_metaphor") == key:
@@ -551,16 +557,16 @@ class ProceduralSceneEngine:
             if brain._initialized:
                 recent_mets = [prev.get("_metaphor") for prev in self.history[-3:] if prev.get("_metaphor")]
                 n_met, n_m_score = brain.match_best_metaphor(narration, recent_metaphors=recent_mets)
-                if n_met and n_m_score >= 0.16 and (best_score < 8.0 or not best_metaphor_key):
+                if n_met and n_m_score >= 0.36 and (best_score < 8.0 or not best_metaphor_key):
                     best_metaphor_key = n_met
                     best_score = max(best_score, 12.0 * n_m_score)
 
                 n_act, n_a_score = brain.match_best_action(narration)
-                if n_act and n_a_score >= 0.20 and not has_explicit_verb:
+                if n_act and n_a_score >= 0.42 and not has_explicit_verb and not sem_props:
                     sem_action = n_act
 
                 n_emo, n_e_score = brain.match_best_emotion(narration)
-                if n_emo and n_e_score >= 0.18:
+                if n_emo and n_e_score >= 0.42 and not has_explicit_verb and sem_emotion == "NEUTRAL":
                     sem_emotion = n_emo
         except Exception as _brain_err:
             logger.debug("Neural Semantic Brain inference pass note: %s", _brain_err)
@@ -568,7 +574,7 @@ class ProceduralSceneEngine:
         # Extract speech/thought bubble ONLY when the narration explicitly contains quotes!
         speech, thought = self._extract_quoted_dialogue(narration)
 
-        if best_metaphor_key and best_score >= 8.0:
+        if best_metaphor_key and best_score >= 8.0 and not has_explicit_verb:
             meta = PHYSICAL_METAPHORS[best_metaphor_key]
             action = meta.get("action", sem_action)
             emotion = meta.get("emotion", sem_emotion)
@@ -580,11 +586,11 @@ class ProceduralSceneEngine:
         elif has_explicit_verb:
             action = sem_action
             emotion = sem_emotion
-            objects = sem_props if sem_props else ([dict(o) for o in PHYSICAL_METAPHORS[best_metaphor_key]["objects"]] if (best_metaphor_key and best_score >= 3.0) else [])
+            objects = sem_props
             effects = ["WARM"] if emotion in ("HAPPY", "EXCITED") else (["COOL"] if emotion in ("SAD", "ANGRY") else [])
             bg = sem_bg
             cam = "DYNAMIC_CUT" if action in ("SPRINT_FAST", "RUN", "JUMP", "FIGHT") else self._pick_diverse_camera()
-            chosen_metaphor = best_metaphor_key if (best_metaphor_key and best_score >= 3.0 and not sem_props) else None
+            chosen_metaphor = None
         elif best_metaphor_key and best_score >= 3.0:
             meta = PHYSICAL_METAPHORS[best_metaphor_key]
             action = meta.get("action", sem_action)
@@ -603,33 +609,17 @@ class ProceduralSceneEngine:
             cam = self._pick_diverse_camera()
             chosen_metaphor = None
 
-        # Anti-Repetition Guarantee: NEVER allow consecutive or recent actions to repeat!
-        recent_actions = [
-            s.get("characters", [{}])[0].get("action")
-            for s in self.history[-2:]
-            if s.get("characters") and isinstance(s["characters"][0], dict)
-        ]
-        if action in recent_actions:
-            if not has_explicit_verb:
-                action = self._rotate_to_progression_action(action, scene_idx, total_scenes)
-                if action in recent_actions:
-                    action = self._rotate_to_progression_action(action, scene_idx + 1, total_scenes)
-            else:
-                variant_map = {
-                    "WALK_RIGHT": "WALK_LEFT",
-                    "WALK_LEFT": "WALK_RIGHT",
-                    "RUN": "SPRINT_FAST",
-                    "SPRINT_FAST": "RUN",
-                    "POINT_RIGHT": "POINT_UP",
-                    "POINT_UP": "POINT_RIGHT",
-                    "WAVE": "DISMISSIVE_WAVE",
-                    "LAUGH": "CELEBRATE",
-                    "TYPING_LAPTOP": "SIT",
-                }
-                action = variant_map.get(action, action)
+        if self.history and has_explicit_verb and action in ("JUMP", "WAVE", "LAUGH", "CRY", "FALL"):
+            bg = self._pick_diverse_background(text_lower)
+
+        # Preserve concrete verbs and object-specific activity across connected beats.
+        recent = [c["characters"][0].get("action") for c in self.history[-2:] if c.get("characters")]
+        if not has_explicit_verb and action in recent and not (action == "STAND" and emotion in ("SAD", "FEAR")):
+            action = self._rotate_to_progression_action(action, scene_idx, total_scenes)
 
         # 3. Detect multi-character dialogue vs solitary staging
-        is_multi = self._detect_multi_character_staging(text_lower, action, scene_idx, total_scenes)
+        from animation.kinematics import CONTACT
+        is_multi = action not in CONTACT and self._detect_multi_character_staging(text_lower, action, scene_idx, total_scenes)
 
         # Build staged characters with dynamic entrance and gesture kinematics
         characters = self._build_staged_characters(
@@ -640,6 +630,60 @@ class ProceduralSceneEngine:
             thought=thought,
             text_lower=text_lower,
         )
+
+        if action in CONTACT:
+            start, end = {"PUSH": (.21, .60), "PULL": (.60, .21), "CARRY": (.18, .62),
+                          "LIFT": (.41, .41)}.get(action, (.5, .5))
+            characters[0].update(start_x=start, end_x=end, easing="smooth")
+            cam = "WIDE"
+
+        # Build the actual topology or scientific subject described by the beat rather than a stock icon.
+        diagram = _mentions(text_lower, ("network", "connected nodes", "broken link", "chain of events",
+                                        "disconnected", "connections", "isolated node"))
+        if diagram and not has_explicit_verb and len(characters) == 1:
+            from engine.vector_drawing import compose_network
+            count = re.search(r"\b([2-8])\s+(?:nodes|links|computers|people)", text_lower)
+            connected = not _mentions(text_lower, ("broken", "disconnected", "isolated", "severed"))
+            drawing = compose_network(int(count[1]) if count else 5, connected, "#14B8A6", "#334155")
+            objects = [{"asset": "VECTOR", "drawing": drawing, "x": .66, "y": .4, "width": .53, "height": .35}]
+            characters[0].update(action="POINT_RIGHT", start_x=.2, end_x=.26, facing="right")
+            chosen_metaphor = "CONNECTED" if connected else "DISCONNECTED"
+            bg = "CLASSROOM"
+        elif not has_explicit_verb and len(characters) == 1 and _mentions(
+                text_lower, ("fraction", "fractions", "numerator", "denominator", "quarter", "thirds", "halves")):
+            from engine.vector_drawing import compose_fractions
+            drawing = compose_fractions(1, 4, self.sp.get("accent", "#2563EB"), self.sp.get("fg", "#1E293B"))
+            objects = [{"asset": "VECTOR", "drawing": drawing, "x": .66, "y": .39, "width": .44, "height": .30}]
+            characters[0].update(action="POINT_RIGHT", start_x=.22, end_x=.28, facing="right")
+            emotion = "CONFIDENT"
+            chosen_metaphor = "FRACTIONS"
+            bg = "CLASSROOM"
+        elif not has_explicit_verb and len(characters) == 1 and _mentions(
+                text_lower, ("atom", "atoms", "nucleus", "electron", "electrons", "proton", "neutron", "quantum")):
+            from engine.vector_drawing import compose_atom
+            drawing = compose_atom(self.sp.get("accent", "#0284C7"), "#EF4444", self.sp.get("fg", "#1E293B"))
+            objects = [{"asset": "VECTOR", "drawing": drawing, "x": .64, "y": .38, "width": .34, "height": .32}]
+            characters[0].update(action="POINT_RIGHT" if last_action != "POINT_RIGHT" else "THINK",
+                                 start_x=.22, end_x=.28, facing="right")
+            chosen_metaphor = "ATOM"
+            bg = self._pick_diverse_background(text_lower)
+        elif not has_explicit_verb and len(characters) == 1 and _mentions(
+                text_lower, ("hope", "sprout", "seedling")) and not _mentions(text_lower, ("hopeless",)):
+            from engine.vector_drawing import compose_sprout
+            drawing = compose_sprout("#16A34A", "#B45309", self.sp.get("fg", "#1E293B"))
+            objects = [{"asset": "VECTOR", "drawing": drawing, "x": .66, "y": .46, "width": .26, "height": .28}]
+            characters[0].update(action="POINT_RIGHT" if last_action != "POINT_RIGHT" else "STAND",
+                                 start_x=.28, end_x=.34, facing="right")
+            emotion = characters[0]["emotion"] = "HAPPY"
+            chosen_metaphor = "GROWTH"
+            bg = self._pick_diverse_background(text_lower)
+        elif action == "JUMP" and _mentions(text_lower, ("puddle",)):
+            characters[0].update(start_x=.21, end_x=.79)
+            objects = [{"asset": "VECTOR", "x": .5, "y": .73, "width": .31, "height": .08,
+                        "drawing": {"layers": [
+                            {"kind": "ellipse", "points": [[.02,.25],[.98,.82]], "color": "#38BDF8", "gradient": "#2563EB"},
+                            {"kind": "bezier", "points": [[.15,.5],[.3,.3],[.5,.6],[.73,.4]], "color": "#E0F2FE", "stroke": .06},
+                        ]}}]
 
         # Ensure objects never collide with Person B in multi-character scenes
         if len(characters) > 1:
@@ -653,7 +697,7 @@ class ProceduralSceneEngine:
             bg = "CAVE"
         elif self.pack.primary_outfit == "cloak_hood" and bg in ("OFFICE", "CLASSROOM"):
             bg = "CASTLE"
-        elif scene_idx == 0 and topic_lower and bg not in ("CAVE", "CASTLE"):
+        elif not has_explicit_verb and scene_idx == 0 and topic_lower and bg not in ("CAVE", "CASTLE"):
             if any(k in topic_lower for k in ("medicine", "hospital", "doctor", "health", "biotech")) and any(k in topic_lower for k in ("ai", "code", "tech", "algorithm", "software")):
                 bg = "HOSPITAL_CLINIC"
             elif any(k in topic_lower for k in ("space", "rocket", "mars", "moon", "star", "cosmos", "orbit", "planet", "astronomy")):
@@ -682,6 +726,9 @@ class ProceduralSceneEngine:
             topic=topic,
         )
 
+        if has_explicit_verb or any("drawing" in o for o in objects):
+            chosen_archetype = "STAGE_INTERACTION" if is_multi else "STAGE_STANDARD"
+            archetype_data = {}
         # Adapt character kinematics for specialized scene archetypes
         if chosen_archetype == "SCALE_CONTRAST" and characters:
             characters[0]["scale"] = 0.58
@@ -704,6 +751,9 @@ class ProceduralSceneEngine:
 
         scene: dict[str, Any] = {
             "id": scene_idx + 1,
+            "action": characters[0]["action"],
+            "_explicit_action": has_explicit_verb,
+            "contact_action": action in CONTACT,
             "duration": target_duration,
             "narration": narration,
             "background": bg,
@@ -733,98 +783,110 @@ class ProceduralSceneEngine:
         executes what is being spoken!
         Created by Atharv Hatwar.
         """
+        # Require concrete objects for ambiguous verbs such as "push" and "lift".
+        from engine.story_context import contact_action
+        contact = contact_action(text_lower)
+        if contact:
+            bg = self.history[-1].get("background", "STAGE") if self.history else "STAGE"
+            return contact, "NEUTRAL", bg, []
         # 1. Waving / Greeting / Farewell
-        if any(w in text_lower for w in ("wave", "waving", "waved", "say hello", "said hello", "say hi", "greet", "greeting", "farewell", "goodbye")):
+        if _mentions(text_lower, ("wave", "waving", "waved", "say hello", "said hello", "say hi", "greet", "greeting", "farewell", "goodbye")):
             return "WAVE", "HAPPY", self._pick_diverse_background(text_lower), [
                 {"asset": "DOODLE_ARROW", "x": 0.72, "y": 0.28, "width": 0.18, "height": 0.12}
             ]
 
         # 2. Running / Sprinting / Chasing / Escaping
-        if any(w in text_lower for w in ("running", "ran ", "sprint", "sprinting", "dash", "dashing", "rush", "rushing", "escape", "escaped", "flee", "fleeing", "chase", "chasing")):
-            bg = "CITY" if any(w in text_lower for w in ("city", "street", "road", "alley")) else "PARK"
+        if _mentions(text_lower, ("run", "running", "ran", "sprint", "sprinting", "dash", "dashing", "rush", "rushing", "escape", "escaped", "flee", "fleeing", "chase", "chasing")):
+            bg = "CITY" if _mentions(text_lower, ("city", "street", "road", "alley")) else "PARK"
             return "SPRINT_FAST", "EXCITED", bg, [
                 {"asset": "DOODLE_ARROW", "x": 0.75, "y": 0.32, "width": 0.20, "height": 0.10}
             ]
 
         # 3. Walking / Strolling / Pacing
-        if any(w in text_lower for w in ("walk", "walking", "walked", "stroll", "strolling", "pacing", "stepped", "stepping")):
-            bg = "PARK" if any(w in text_lower for w in ("park", "outside", "nature", "tree")) else "CITY"
-            return "WALK_RIGHT", "CONFIDENT", bg, []
+        if _mentions(text_lower, ("walk", "walking", "walked", "stroll", "strolling", "pacing", "stepped", "stepping")):
+            bg = self._pick_diverse_background(text_lower) if self.history else "CITY"
+            if _mentions(text_lower, ("park", "outside", "nature", "tree", "woods", "forest")):
+                bg = "PARK"
+            elif self.history and re.match(r"^(?:she|he|they|then|still|meanwhile|next)\b", text_lower) and not _mentions(text_lower, ("street", "city", "office", "room", "home", "workshop", "library")):
+                bg = self.history[-1].get("background", bg)
+            return "WALK_LEFT" if _mentions(text_lower, ("left",)) else "WALK_RIGHT", "CONFIDENT", bg, []
 
         # 4. Typing / Coding / Keyboard at desk
-        if any(w in text_lower for w in ("typing", "typed", "keyboard", "coding", "code", "programming", "laptop", "wrote code", "at his desk", "at her desk")):
+        if _mentions(text_lower, ("typing", "typed", "keyboard", "coding", "code", "programming", "laptop", "wrote code", "at his desk", "at her desk")):
             return "TYPING_LAPTOP", "NEUTRAL", "MODERN_OFFICE", [
                 {"asset": "LAPTOP", "x": 0.62, "y": 0.44, "width": 0.26, "height": 0.20},
                 {"asset": "COFFEE_CUP", "x": 0.38, "y": 0.50, "width": 0.10, "height": 0.10},
             ]
 
         # 5. Counting Money / Paying Cash
-        if any(w in text_lower for w in ("count money", "counting money", "counted money", "counting his", "counting her", "cash in hand", "paid cash", "stack of money", "stacks of cash")):
-            return "COUNT_MONEY", "HAPPY", "FINANCE", [
+        if _mentions(text_lower, ("count money", "counting money", "counted money", "counting his", "counting her", "cash in hand", "paid cash", "stack of money", "stacks of cash")):
+            money_bg = self._pick_diverse_background(text_lower) if _mentions(
+                text_lower, ("home", "house", "room", "bedroom", "office", "cafe", "park", "shop", "workshop")) else "FINANCE"
+            return "COUNT_MONEY", "HAPPY", money_bg, [
                 {"asset": "MONEY", "x": 0.65, "y": 0.30, "width": 0.20, "height": 0.16},
                 {"asset": "COIN", "x": 0.78, "y": 0.24, "width": 0.12, "height": 0.12},
             ]
 
         # 6. Laughing / Hilarious / Joke / Giggle
-        if any(w in text_lower for w in ("laugh", "laughing", "laughed", "laughter", "hilarious", "chuckle", "chuckling", "giggle", "giggling", "joke", "burst out laughing")):
+        if _mentions(text_lower, ("laugh", "laughing", "laughed", "laughter", "hilarious", "chuckle", "chuckling", "giggle", "giggling", "joke", "burst out laughing")):
             return "LAUGH", "HAPPY", self._pick_diverse_background(text_lower), [
                 {"asset": "STAR", "x": 0.72, "y": 0.22, "width": 0.14, "height": 0.14}
             ]
 
         # 7. Crying / Weeping / Tears / Sobbing
-        if any(w in text_lower for w in ("cry", "crying", "cried", "weep", "weeping", "sob", "sobbing", "tears", "heartbroken")):
+        if _mentions(text_lower, ("cry", "crying", "cried", "weep", "weeping", "sob", "sobbing", "tears", "heartbroken")):
             return "CRY", "SAD", "BREAKTHROUGH", []
 
         # 8. Falling / Tripping / Collapsing
-        if any(w in text_lower for w in ("fall down", "fell down", "falling", "collapse", "collapsed", "trip and", "tripped", "stumbled", "dropped to the ground")):
+        if _mentions(text_lower, ("fall down", "fell down", "falling", "collapse", "collapsed", "trip and", "tripped", "stumbled", "dropped to the ground")):
             return "FALL", "SURPRISED", "BREAKTHROUGH", []
 
         # 9. Jumping / Leaping / Hopping
-        if any(w in text_lower for w in ("jump", "jumping", "jumped", "leap", "leaping", "leaped", "hop", "hopping")):
+        if _mentions(text_lower, ("jump", "jumping", "jumped", "leap", "leaping", "leaped", "hop", "hopping")):
             return "JUMP", "EXCITED", "STAGE", [
                 {"asset": "STAR", "x": 0.72, "y": 0.20, "width": 0.14, "height": 0.14}
             ]
 
         # 10. Shouting / Fighting / Yelling / Arguing
-        if any(w in text_lower for w in ("shout", "shouting", "shouted", "yell", "yelling", "yelled", "scream", "screaming", "fight", "fighting", "punched", "argue", "arguing")):
+        if _mentions(text_lower, ("shout", "shouting", "shouted", "yell", "yelling", "yelled", "scream", "screaming", "fight", "fighting", "punched", "argue", "arguing")):
             return "FIGHT", "ANGRY", "BREAKTHROUGH", [
                 {"asset": "ALERT_STAMP", "x": 0.72, "y": 0.26, "width": 0.20, "height": 0.14}
             ]
 
         # 11. Pointing / Showing / Looking
-        if any(w in text_lower for w in ("point at", "pointing at", "pointed at", "look at that", "look up", "look at this", "check this", "showed the", "showing the")):
-            action = "POINT_UP" if any(w in text_lower for w in ("up", "sky", "ceiling", "above")) else "POINT_RIGHT"
+        if _mentions(text_lower, ("point at", "pointing at", "pointed at", "look at that", "look up", "look at this", "check this", "showed the", "showing the")):
+            action = "POINT_UP" if _mentions(text_lower, ("up", "sky", "ceiling", "above")) else "POINT_RIGHT"
             return action, "CONFIDENT", self._pick_diverse_background(text_lower), [
                 {"asset": "DOODLE_ARROW", "x": 0.70, "y": 0.32, "width": 0.22, "height": 0.12}
             ]
 
         # 12. Shrug / Clueless / No Idea
-        if any(w in text_lower for w in ("shrug", "shrugged", "no idea", "clueless", "who knows", "did not know", "didn't know", "dunno")):
+        if _mentions(text_lower, ("shrug", "shrugged", "no idea", "clueless", "who knows", "did not know", "didn't know", "dunno")):
             return "SHRUG", "CONFUSED", "ABSTRACT", [
                 {"asset": "QUESTION_MARK", "x": 0.68, "y": 0.22, "width": 0.14, "height": 0.18}
             ]
 
         # 13. Facepalm / Dumb Mistake / Embarrassing
-        if any(w in text_lower for w in ("facepalm", "face palm", "facepalmed", "how stupid", "dumb mistake", "embarrassing", "stupid mistake")):
+        if _mentions(text_lower, ("facepalm", "face palm", "facepalmed", "how stupid", "dumb mistake", "embarrassing", "stupid mistake")):
             return "FACEPALM", "CRINGE", "ABSTRACT", [
                 {"asset": "ALERT_STAMP", "x": 0.72, "y": 0.26, "width": 0.20, "height": 0.14}
             ]
 
         # 14. Sitting down / Relaxing on chair
-        if any(w in text_lower for w in ("sat down", "sitting down", "sit down", "sat on", "sitting in", "chair", "sofa", "couch")):
+        if _mentions(text_lower, ("sat down", "sitting down", "sit down", "sat on", "sitting in", "chair", "sofa", "couch")):
             return "SIT", "CALM", "HOME", [
                 {"asset": "CHAIR", "x": 0.50, "y": 0.55, "width": 0.22, "height": 0.26}
             ]
 
         # 15. Celebrating / Victory / Triumph
-        if any(w in text_lower for w in ("celebrat", "cheer", "cheering", "we won", "victory", "triumph", "champion", "winner")):
+        if _mentions(text_lower, ("celebrate", "celebrating", "celebrated", "cheer", "cheering", "we won", "victory", "triumph", "champion", "winner")):
             return "CELEBRATE", "EXCITED", "STAGE", [
                 {"asset": "TROPHY", "x": 0.68, "y": 0.24, "width": 0.18, "height": 0.20},
                 {"asset": "STAR", "x": 0.24, "y": 0.20, "width": 0.12, "height": 0.12},
             ]
 
         # 16. Scrolling phone / Doomscrolling
-        if any(w in text_lower for w in ("phone", "scroll", "scrolling", "instagram", "tiktok", "notification", "screen time", "mobile")):
+        if _mentions(text_lower, ("phone", "scroll", "scrolling", "instagram", "tiktok", "notification", "screen time", "mobile")):
             return "SCROLL_PHONE", "CONFUSED", "HOME", [
                 {"asset": "PHONE", "x": 0.60, "y": 0.34, "width": 0.14, "height": 0.20}
             ]
@@ -903,11 +965,25 @@ class ProceduralSceneEngine:
 
         # 5. GUILT, BURNOUT, REGRET, FAILURE, STRESS, MISTAKES
         if any(k in text_lower for k in ("felt guilty", "feeling guilty", "regret", "burnout", "headache", "gave up", "failed", "blunder", "mistake", "too hard", "struggling", "stuck", "frustrat", "panic")) or \
-           any(s in raw_and_stems for s in ("guilt", "regret", "fail", "stress", "panic", "fear", "struggle", "cry")):
+           any(s in raw_and_stems for s in ("guilt", "regret", "fail", "stress", "panic", "struggle", "cry")):
             action = "FACEPALM" if last_action != "FACEPALM" else "HEADACHE_STRESS"
             return action, "SAD", "BREAKTHROUGH", [
                 {"asset": "BATTERY_DRAIN", "x": 0.68, "y": 0.26, "width": 0.20, "height": 0.16},
                 {"asset": "BRICK_WALL", "x": 0.76, "y": 0.48, "width": 0.24, "height": 0.24},
+            ]
+
+        # 5b. FEAR, DIFFICULT DECISIONS, LONGING
+        if _mentions(text_lower, ("fear", "afraid", "scared", "terrified")) or _mentions(text_lower, ("decision", "decisions", "dilemma")):
+            emo = "FEAR" if _mentions(text_lower, ("fear", "afraid", "scared", "terrified")) else "CONFUSED"
+            objs = [{"asset": "BALANCE_SCALE", "x": 0.68, "y": 0.46, "width": 0.24, "height": 0.22}] if _mentions(
+                text_lower, ("decision", "decisions", "dilemma", "choice", "choices")) else [
+                {"asset": "QUESTION_MARK", "x": 0.66, "y": 0.24, "width": 0.14, "height": 0.18}]
+            return ("THINK" if last_action != "THINK" else "CONFUSED"), emo, self._pick_diverse_background(text_lower), objs
+
+        if _mentions(text_lower, ("miss my", "miss you", "miss her", "miss him", "missed my", "lonely", "loneliness", "homesick")):
+            return "STAND", "SAD", self._pick_diverse_background(text_lower), [
+                {"asset": "THOUGHT_CLOUD", "x": 0.68, "y": 0.26, "width": 0.26, "height": 0.18},
+                {"asset": "HEART", "x": 0.68, "y": 0.25, "width": 0.10, "height": 0.10},
             ]
 
         # 6. REALIZATION, EPIPHANY, MINDSET, TRUTH, INSIGHT
@@ -959,6 +1035,9 @@ class ProceduralSceneEngine:
         # 11. TEACHING, PRESENTING, LECTURING, SHARING
         if any(k in text_lower for k in ("explain", "teach", "show you", "look here", "lesson", "guide", "lecture", "presentation")) or \
            any(s in raw_and_stems for s in ("teach", "explain", "present", "guide")):
+            specific_props = self._extract_props(text_lower)
+            if specific_props:
+                return "POINT_RIGHT", "CONFIDENT", "CLASSROOM", specific_props
             action = "PRESENT_CHART" if last_action != "PRESENT_CHART" else "POINT_RIGHT"
             return action, "CONFIDENT", "CLASSROOM", [
                 {"asset": "BAR_CHART", "x": 0.64, "y": 0.40, "width": 0.28, "height": 0.22},
@@ -973,40 +1052,26 @@ class ProceduralSceneEngine:
         if any(s in raw_and_stems for s in ("horse", "ride")):
             return "WALK_RIGHT", "CONFIDENT", "MOUNTAIN", [{"asset": "HORSE", "x": 0.70, "y": 0.48, "width": 0.30, "height": 0.26}]
 
-        # 13. Dynamic Narrative Position Arc (Fallback when no explicit keyword triggers)
-        arc_actions = ["POINT_RIGHT", "WALK_RIGHT", "THINK", "PRESENT", "POINT_UP", "TRIUMPH_FIST"]
-        fallback_action = arc_actions[scene_idx % len(arc_actions)]
-        if last_action and fallback_action == last_action:
-            fallback_action = arc_actions[(scene_idx + 1) % len(arc_actions)]
+        # Punctuation and discourse cues guide otherwise ambiguous gestures.
+        if "?" in text_lower:
+            fallback_action = "CONFUSED"
+        elif _mentions(text_lower, ("because", "example", "explain", "therefore")):
+            fallback_action = "PRESENT"
+        elif _mentions(text_lower, ("perhaps", "maybe", "wonder", "remember")):
+            fallback_action = "THINK"
+        else:
+            fallback_action = "STAND"
 
         bg = self._pick_diverse_background(text_lower)
         fallback_props = self._extract_props(text_lower)
-        return fallback_action, "NEUTRAL", bg, fallback_props
+        return fallback_action, self._detect_emotion(text_lower), bg, fallback_props
 
     def _rotate_to_progression_action(self, action: str, scene_idx: int, total_scenes: int) -> str:
         """Mutate action to progress the dramatic narrative without repetition."""
-        rotation_map = {
-            "STAND": "WALK_RIGHT",
-            "THINK": "POINT_UP",
-            "POINT_UP": "PRESENT_CHART",
-            "PRESENT_CHART": "POINT_RIGHT",
-            "POINT_RIGHT": "WALK_RIGHT",
-            "TYPING_LAPTOP": "THINK",
-            "SIT_KNEEL": "COWER",
-            "COWER": "FACEPALM",
-            "FACEPALM": "HEADACHE_STRESS",
-            "HEADACHE_STRESS": "THINK",
-            "MEDITATE_ZEN": "POINT_RIGHT",
-            "SPRINT_FAST": "JUMP",
-            "JUMP": "TRIUMPH_FIST",
-            "TRIUMPH_FIST": "CELEBRATE",
-            "CELEBRATE": "WAVE",
-            "COUNT_MONEY": "PRESENT_CHART",
-            "SCROLL_PHONE": "FACEPALM",
-            "CONFUSED": "SHRUG",
-            "SHRUG": "THINK",
-        }
-        return rotation_map.get(action, "PRESENT")
+        from engine.scene_contract import alternatives
+        options = alternatives(action, scene_idx, total_scenes)
+        recent = [s["characters"][0].get("action") for s in self.history[-2:] if s.get("characters")]
+        return next((a for a in options if a not in recent), action)
 
     def _detect_multi_character_staging(
         self,
@@ -1026,7 +1091,7 @@ class ProceduralSceneEngine:
             "focus", "discipline", "habit", "routine", "build", "code", "coding", "zen",
             "personal", "yourself", "mindset", "solitary"
         )
-        if any(w in text for w in solitary_words):
+        if _mentions(text, solitary_words):
             return False
 
         # 2. Strong dialogue, debate, teaching & advice signals -> Two characters
@@ -1034,7 +1099,7 @@ class ProceduralSceneEngine:
             "tell", "told", "talk", "speak", "listen", "ask", "answer",
             "argue", "debate", "shout", "whisper", "discuss", "conversation", "disagree"
         )
-        if any(w in text for w in interaction_words):
+        if _mentions(text, interaction_words):
             return True
 
         # 3. Explicit dual / transactional signals -> Two characters
@@ -1042,15 +1107,14 @@ class ProceduralSceneEngine:
             "mentor", "boss", "employee", "customer", "doctor", "partner", "versus",
             "vs", "give", "receive", "pay", "buy", "sell", "share"
         )
-        if any(w in text for w in contrast_words):
+        if _mentions(text, contrast_words):
             return True
 
         # 4. Actions that inherently require a second person
         if action in ("GIVE", "RECEIVE", "ARGUE", "SHOUT", "FIGHT"):
             return True
 
-        # Default pacing: 1 focused character for cinematic storytelling, 2 characters only occasionally
-        return scene_idx % 3 == 2
+        return False
 
     def _build_staged_characters(
         self,
@@ -1203,49 +1267,50 @@ class ProceduralSceneEngine:
         """
         candidate: Optional[str] = None
 
-        # Rich keyword mappings for all 14 supported environments
-        if any(w in text for w in ("comfort", "lazy", "bed", "sleep", "tired", "morning", "habit", "routine", "couch", "relax", "zone", "destroy", "stuck")):
+        # Rich keyword mappings across physical and domain environments
+        if _mentions(text, ("workshop", "workbench", "craft", "studio")):
+            candidate = "WORKSHOP"
+        elif _mentions(text, ("ancient", "empire", "kingdom", "king", "queen", "monarch", "royal", "throne", "crown", "castle", "fortress", "medieval", "knight")):
+            candidate = "MEDIEVAL_CASTLE"
+        elif _mentions(text, ("atom", "atoms", "nucleus", "electron", "electrons", "quantum", "science", "physics", "chemistry", "biology", "dna", "lab", "laboratory", "experiment", "molecule")):
+            candidate = "SCIENCE_LAB"
+        elif _mentions(text, ("rocket", "astronaut", "galaxy", "planet", "planets", "cosmos", "universe", "mars", "nebula")):
+            candidate = "SPACE_COSMOS"
+        elif _mentions(text, ("comfort", "lazy", "bed", "sleep", "tired", "morning", "habit", "routine", "couch", "relax", "zone", "destroy", "stuck")):
             candidate = "BEDROOM"
-        elif any(w in text for w in ("pretend", "mirror", "mask", "who you are", "identity", "reflection", "look in", "truth", "realize", "self", "mind", "person")):
+        elif _mentions(text, ("pretend", "mirror", "mask", "who you are", "identity", "reflection", "look in", "truth", "realize", "self", "mind", "person")):
             candidate = "GALLERY"
-        elif any(w in text for w in ("office", "desk", "computer", "boss", "job", "work", "manager", "employee", "corporate", "business", "hustle")):
+        elif _mentions(text, ("office", "desk", "computer", "boss", "job", "work", "manager", "employee", "corporate", "business", "hustle")):
             candidate = "OFFICE"
-        elif any(w in text for w in ("home", "room", "wake", "night", "house", "cozy", "evening")):
+        elif _mentions(text, ("home", "room", "wake", "night", "house", "cozy", "evening")):
             candidate = "HOME"
-        elif any(w in text for w in ("cafe", "coffee", "cup", "tea", "drink", "espresso", "breakfast")):
+        elif _mentions(text, ("cafe", "coffee", "cup", "tea", "drink", "espresso", "breakfast")):
             candidate = "CAFE"
-        elif any(w in text for w in ("school", "class", "study", "learn", "teach", "student", "lesson", "exam", "chalk")):
+        elif _mentions(text, ("school", "class", "classroom", "study", "learn", "teach", "teacher", "student", "lesson", "exam", "chalk", "fraction", "fractions")):
             candidate = "CLASSROOM"
-        elif any(w in text for w in ("library", "book", "history", "read", "archive", "wisdom", "knowledge", "research")):
+        elif _mentions(text, ("library", "book", "history", "read", "archive", "wisdom", "knowledge", "research")):
             candidate = "LIBRARY"
-        elif any(w in text for w in ("street", "walk", "outside", "car", "sidewalk", "road", "traffic")):
+        elif _mentions(text, ("street", "walk", "outside", "car", "sidewalk", "road", "traffic")):
             candidate = "STREET"
-        elif any(w in text for w in ("city", "urban", "building", "skyline", "crowd", "society", "downtown")):
+        elif _mentions(text, ("city", "urban", "building", "skyline", "crowd", "society", "downtown")):
             candidate = "CITY"
-        elif any(w in text for w in ("park", "nature", "tree", "fresh", "breathe", "grass", "peace", "outdoor")):
+        elif _mentions(text, ("park", "nature", "tree", "woods", "forest", "fresh", "breathe", "grass", "peace", "outdoor")):
             candidate = "PARK"
-        elif any(w in text for w in ("mountain", "climb", "storm", "peak", "height", "summit", "steep", "hike")):
+        elif _mentions(text, ("mountain", "climb", "storm", "peak", "height", "summit", "steep", "hike")):
             candidate = "MOUNTAIN"
-        elif any(w in text for w in ("stage", "audience", "perform", "show", "spotlight", "presentation", "speech", "applause")):
+        elif _mentions(text, ("stage", "audience", "perform", "show", "spotlight", "presentation", "speech", "applause")):
             candidate = "STAGE"
-        elif any(w in text for w in ("instead", "versus", "vs", "difference", "contrast", "two choices", "opposite")):
+        elif _mentions(text, ("instead", "versus", "vs", "difference", "contrast", "two choices", "opposite")):
             candidate = "SPLIT_COMPARISON"
+        elif _mentions(text, ("hope", "fear", "decision", "decisions", "miss", "lonely", "regret", "doubt")):
+            candidate = "ABSTRACT"
 
-        # Apply negative similarity constraint: never pick the same background as recent scenes
-        recent_bgs = {s.get("background") for s in self.history[-2:]} if self.history else set()
-
-        if candidate is None or candidate in recent_bgs:
-            # Cycle through rich storytelling environments instead of blank abstract
-            available_pool = [
-                "BEDROOM", "OFFICE", "HOME", "GALLERY", "CAFE", "CLASSROOM",
-                "LIBRARY", "STREET", "CITY", "PARK", "MOUNTAIN", "STAGE"
-            ]
-            valid_pool = [b for b in available_pool if b not in recent_bgs]
-            if not valid_pool:
-                valid_pool = available_pool
-            candidate = valid_pool[len(self.history) % len(valid_pool)]
-
-        return candidate
+        if candidate:
+            return candidate
+        # Inherit only when the beat opens with a continuing pronoun/discourse link.
+        if self.history and re.match(r"^(?:she|he|they|it|then|still|meanwhile|next)\b", text):
+            return self.history[-1].get("background", "STAGE")
+        return "STAGE"
 
     def _pick_diverse_camera(self) -> str:
         """Cycle camera angles so the camera never remains on the same framing twice."""
@@ -1257,10 +1322,12 @@ class ProceduralSceneEngine:
 
     @staticmethod
     def _detect_emotion(text: str) -> str:
-        if any(w in text for w in ("happy", "win", "success", "great", "love", "smile", "joy", "proud")):
+        if any(w in text for w in ("happy", "win", "success", "great", "love", "smile", "joy", "proud", "hope", "hopeful")):
             return "HAPPY"
-        elif any(w in text for w in ("sad", "fail", "cry", "lost", "pain", "hurt", "grief")):
+        elif any(w in text for w in ("sad", "fail", "cry", "lost", "pain", "hurt", "grief", "miss my", "miss you", "lonely")):
             return "SAD"
+        elif any(w in text for w in ("fear", "afraid", "scared", "terrified")):
+            return "FEAR"
         elif any(w in text for w in ("angry", "hate", "fight", "shout", "mad", "rage")):
             return "ANGRY"
         elif any(w in text for w in ("confused", "why", "what", "puzzle", "wonder", "doubt", "?")):
@@ -1275,14 +1342,19 @@ class ProceduralSceneEngine:
     def _extract_props(text: str) -> list[dict[str, Any]]:
         """Extract topic-relevant props and animals tailored to the sentence."""
         props: list[dict[str, Any]] = []
+        is_atomic = _mentions(text, ("atom", "atoms", "nucleus", "electron", "electrons", "proton", "neutron", "molecule", "quantum"))
+        crown_asset = "BROKEN_CROWN" if _mentions(text, ("lost", "broken", "fell", "fallen", "shatter", "lose")) else "CROWN"
         prop_configs = [
+            # Science & History grounded props first so shared words like orbit don't misroute
+            (("atom", "atoms", "nucleus", "electron", "electrons", "proton", "neutron", "molecule"), "ATOM", 0.66, 0.36, 0.24, 0.24),
+            (("crown", "king", "queen", "emperor", "empire", "monarch", "royal", "throne"), crown_asset, 0.68, 0.28, 0.20, 0.16),
             # Animals
             (("dog", "puppy", "hound", "pet"), "DOG", 0.72, 0.56, 0.22, 0.18),
             (("cat", "kitten", "kitty", "feline"), "CAT", 0.72, 0.58, 0.18, 0.16),
             (("bird", "fly", "flying", "eagle", "wings"), "BIRD", 0.75, 0.18, 0.16, 0.12),
             (("horse", "steed", "stallion"), "HORSE", 0.70, 0.48, 0.30, 0.26),
             # Vehicles & High-Impact Props
-            (("rocket", "launch", "space", "orbit", "blast off"), "ROCKET", 0.70, 0.18, 0.22, 0.32),
+            (("rocket", "launch", "space", "blast off") if is_atomic else ("rocket", "launch", "space", "orbit", "blast off"), "ROCKET", 0.70, 0.18, 0.22, 0.32),
             (("bike", "bicycle", "cycle", "ride"), "BICYCLE", 0.70, 0.52, 0.26, 0.22),
             (("treasure", "gold", "fortune", "riches", "jackpot"), "TREASURE_CHEST", 0.68, 0.52, 0.24, 0.20),
             (("brain", "mindset", "intellect", "smart", "cognitive", "psychology"), "BRAIN", 0.65, 0.22, 0.18, 0.18),
@@ -1325,7 +1397,7 @@ class ProceduralSceneEngine:
             (("diwali", "lamp", "light", "festival", "tradition", "flame", "sacred", "celebrate diwali", "festive"), "DIYA", 0.68, 0.66, 0.14, 0.12),
         ]
         for keywords, asset, x, y, w, h in prop_configs:
-            if any(re.search(rf"\b{kw}", text) for kw in keywords):
+            if _mentions(text, keywords):
                 if not any(p["asset"] == asset for p in props):
                     if len(props) == 1:
                         px = 0.22 if x > 0.5 else 0.78
@@ -1369,7 +1441,7 @@ class ProceduralSceneEngine:
         """
         Dynamically selects a high-impact visual scene archetype (Split-Screen, Fullscreen
         Infographic, Herd Rebel, Scale Contrast, Hero Prop Mechanic, Kinetic Concept Badge).
-        Guarantees that consecutive scenes NEVER share the same visual structure.
+        Reuse ordinary staging when no specialized concept is supported.
         """
         recent_archetypes = [
             s.get("layout_archetype")
@@ -1394,7 +1466,7 @@ class ProceduralSceneEngine:
             brain = SemanticSceneBrain.get_instance()
             if brain._initialized:
                 best_n_arch, n_score = brain.match_best_archetype(narration, recent_archetypes=recent_archetypes)
-                if best_n_arch and n_score > 0.15:
+                if best_n_arch and n_score > 0.45:
                     candidate_scores[best_n_arch] += float(n_score) * 1.5
         except Exception:
             pass
@@ -1439,19 +1511,9 @@ class ProceduralSceneEngine:
         sorted_candidates = sorted(candidate_scores.items(), key=lambda kv: kv[1], reverse=True)
         chosen = sorted_candidates[0][0]
 
-        # If highest score is still <= 0.0 (e.g. all penalized or generic text),
-        # cycle through diverse archetypes by scene index to guarantee visual variety!
-        if sorted_candidates[0][1] <= 0.05:
-            variety_cycle = [
-                "SPLIT_SCREEN",
-                "FULLSCREEN_INFOGRAPHIC",
-                "HERD_REBEL",
-                "HERO_PROP_MECHANIC",
-                "SCALE_CONTRAST",
-                "KINETIC_CONCEPT_CARD",
-            ]
-            valid_cycle = [a for a in variety_cycle if a not in recent_archetypes]
-            chosen = valid_cycle[scene_idx % len(valid_cycle)] if valid_cycle else variety_cycle[scene_idx % len(variety_cycle)]
+        # Specialized renderers replace the actor entirely. Require positive evidence.
+        if sorted_candidates[0][1] < .55:
+            chosen = "STAGE_INTERACTION" if is_multi else "STAGE_STANDARD"
 
         # Synthesize archetype data
         arch_data = self._synthesize_archetype_data(chosen, narration, text_lower, chosen_metaphor, topic=topic)

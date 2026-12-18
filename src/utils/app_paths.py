@@ -96,6 +96,37 @@ def get_semantic_dir(app_data_dir: Optional[Path] = None) -> Path:
     return get_models_base_dir(app_data_dir) / "semantic"
 
 
+def get_llm_dir(app_data_dir: Optional[Path] = None) -> Path:
+    """Return writable directory for local embedded GGUF LLM models."""
+    return get_models_base_dir(app_data_dir) / "llm"
+
+
+def get_llm_search_dirs(models_dir: Optional[Path] = None) -> list[Path]:
+    """Return ordered search directories for local embedded GGUF model files."""
+    dirs: list[Path] = []
+    if models_dir:
+        p = Path(models_dir)
+        dirs.extend([p / "llm", p])
+    m_base = get_models_base_dir()
+    app_data = get_app_data_dir()
+    inst = get_install_dir()
+    res = get_resource_dir()
+    dirs.extend([
+        m_base / "llm",
+        app_data / "models" / "llm",
+        inst / "models" / "llm",
+        res / "models" / "llm",
+    ])
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = os.path.normcase(os.path.abspath(str(d)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique
+
+
 def get_kokoro_search_dirs(models_dir: Optional[Path] = None) -> list[Path]:
     """Return ordered search directories for Kokoro ONNX voice weights."""
     dirs: list[Path] = []

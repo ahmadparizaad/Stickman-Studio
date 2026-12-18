@@ -1,4 +1,4 @@
-<#
+﻿<#
 ==============================================================================
   Stickman Studio - Automated Windows Environment Setup
   Created by Atharv Hatwar
@@ -169,16 +169,17 @@ Write-Success "Pip package manager ready."
 # [2/6] Install Python Dependencies
 # ------------------------------------------------------------------------------
 Write-StepBanner "2" "Installing Python dependencies from requirements.txt..."
-Write-InfoMsg "Checking PySide6, Pillow, requests, numpy, soundfile, kokoro-onnx, piper-tts..."
+Write-InfoMsg "Checking PySide6, Pillow, requests, numpy, soundfile, kokoro-onnx, piper-tts, llama-cpp-python..."
 
 $reqPath = Join-Path $RepoRoot "requirements.txt"
 & $pyCmd -m pip install -r $reqPath --disable-pip-version-check
 if ($LASTEXITCODE -ne 0) {
     Write-WarningMsg "Batch installation encountered warnings. Attempting individual package installs..."
-    $packages = @("PySide6", "Pillow", "requests", "numpy", "tqdm", "soundfile", "onnxruntime", "kokoro-onnx", "piper-tts")
+    $packages = @("PySide6", "Pillow", "requests", "numpy", "tqdm", "soundfile", "onnxruntime", "kokoro-onnx", "piper-tts", "defusedxml", "jsonschema", "pydantic")
     foreach ($pkg in $packages) {
         & $pyCmd -m pip install $pkg --quiet --disable-pip-version-check
     }
+    & $pyCmd -m pip install "llama-cpp-python>=0.3.36,<0.4.0" --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu --quiet --disable-pip-version-check
 }
 
 # Verify critical packages

@@ -46,11 +46,28 @@ class SmartVideoDirector:
             # 1. Semantic Mood & Beat Analysis
             beat_info = cls.analyze_narrative_beat(narr, idx, total)
 
-            # 2. Camera Choreography (Avoid repeating same camera consecutively)
-            cam = beat_info["camera"]
-            if cam == last_camera:
-                alternatives = [c for c in beat_info["candidate_cameras"] if c != last_camera]
-                cam = alternatives[0] if alternatives else "SLOW_ZOOM_IN"
+            # 2. Camera Choreography (Respect locked/continuous scenes, avoid repeating camera)
+            if sc.get("locked") and sc.get("camera"):
+                cam = sc["camera"]
+            else:
+                chars = sc.get("characters") or []
+                first_act = str(chars[0].get("action", "")).upper() if chars else str(sc.get("action", "")).upper()
+                if len(chars) >= 2 and any(c.get("speech") for c in chars):
+                    beat_info.update(camera="OVER_SHOULDER", candidate_cameras=["OVER_SHOULDER", "MEDIUM", "CLOSE_UP"])
+                elif sc.get("story_role") == "reversal":
+                    beat_info.update(camera="PUNCH_IN", candidate_cameras=["PUNCH_IN", "EXTREME_CLOSE", "CLOSE_UP"])
+                elif sc.get("story_role") in ("resolution", "consequence") and idx == total - 1:
+                    beat_info.update(camera="REVEAL", candidate_cameras=["REVEAL", "CLOSE_UP", "WIDE"])
+                elif sc.get("background") in ("MOUNTAIN", "DESERT", "CITY", "SPACE_COSMOS", "MEDIEVAL_CASTLE") and idx == 0:
+                    beat_info.update(camera="EXTREME_WIDE", candidate_cameras=["EXTREME_WIDE", "WIDE", "SLOW_ZOOM_IN"])
+                if first_act in ("WALK_RIGHT", "WALK_LEFT", "RUN", "SPRINT_FAST"):
+                    beat_info.update(camera="TRACK", candidate_cameras=["TRACK", "WIDE"], energy="LOW")
+                if sc.get("continuous_action") or sc.get("contact_action"):
+                    beat_info.update(camera="WIDE", effects=[], energy="LOW")
+                cam = beat_info["camera"]
+                if cam == last_camera and not sc.get("continuous_action") and not sc.get("contact_action"):
+                    alternatives = [c for c in beat_info["candidate_cameras"] if c != last_camera]
+                    cam = alternatives[0] if alternatives else "SLOW_ZOOM_IN"
             scene_copy["camera"] = cam
             last_camera = cam
 
@@ -85,6 +102,10 @@ class SmartVideoDirector:
         """Classify narration into an emotional storytelling beat."""
         text = narration.lower()
 
+        if re.search(r"\b(sad|grief|alone|lonely|cried|lost|missed|afraid|disappointed)\b", text):
+            return {"beat": "REFLECTION", "energy": "LOW", "camera": "SLOW_ZOOM_IN",
+                    "candidate_cameras": ["SLOW_ZOOM_IN", "CLOSE", "MEDIUM"], "effects": ["VIGNETTE"]}
+
         # Opening Hook (Scene 0)
         if idx == 0:
             return {
@@ -99,10 +120,10 @@ class SmartVideoDirector:
         if idx == total - 1:
             return {
                 "beat": "RESOLUTION",
-                "energy": "CELEBRATION",
+                "energy": "LOW",
                 "camera": "SLOW_ZOOM_OUT",
                 "candidate_cameras": ["SLOW_ZOOM_OUT", "DYNAMIC_CUT", "WIDE"],
-                "effects": ["CONFETTI", "SPARKLES"],
+                "effects": ["CONFETTI", "SPARKLES"] if re.search(r"\b(won|victory|celebrate|celebrated|champion)\b", text) else [],
             }
 
         # Danger / Warning / Mistake / Struggle

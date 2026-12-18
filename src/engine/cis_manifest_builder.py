@@ -300,6 +300,8 @@ def generate_shot_procedural_background(
             floor_y=floor_y,
             style_params=style_params,
             style_id=sid,
+            location=str(scene.get("background", "")),
+            world=(scene.get("stage") or scene).get("world"),
         )
         im.convert("RGB").save(output_path, "PNG")
         return True
@@ -335,7 +337,7 @@ def _fit_font_size(text: str, target_size: int, box_w: float) -> int:
 
 def _stage_mapper(plane_w: float, plane_h: float):
     """Map virtual 1280x2140 portrait stage coords cleanly to either 9:16 or 16:9."""
-    if plane_h >= plane_w:
+    if plane_h > plane_w:
         scale = 1.0
         ox = 0.0
         oy = 0.0
@@ -698,8 +700,8 @@ def _build_layout_layers(
     right_tag = _safe_autopilot_text(sc.get("right_tag", "AFTER"), max_chars=16)
 
     out: list[dict] = []
-    portrait = plane_h >= plane_w
-    font_scale = 1.0 if portrait else 0.56
+    portrait = plane_h > plane_w
+    font_scale = 1.0 if portrait else (.86 if plane_h == plane_w else .56)
 
     # Native B3 animated geometric glow ring behind action!
     if style == "B3" and portrait and sc.get("choreography") != "cta_celebration":
@@ -957,7 +959,10 @@ def _build_shot_layers(
         })
 
     # Layout-specific kinetic headers/dividers/callouts (6 distinct architectures)
-    layers.extend(_build_layout_layers(sc, style, span, plane_w, plane_h, pt, sz))
+    # Generated diagram headings and comparison labels can contradict physical beats.
+    # Stage shots already carry the actual narration in the caption track.
+    if not sc.get("stage") or sc.get("show_stage_titles"):
+        layers.extend(_build_layout_layers(sc, style, span, plane_w, plane_h, pt, sz))
 
     # Choreography-specific animated vectors (lines, arrows)
     for vp in vector_plan:
@@ -1030,7 +1035,9 @@ def _build_shot_layers(
             layers.append(layer)
 
     # Modular independently-animated actor & prop sprites!
-    if sprites and sprite_plan:
+    if sc.get("stage"):
+        layers.append({"type": "stage", "stage": sc["stage"], "duration": span})
+    elif sprites and sprite_plan:
         for spec in sprite_plan:
             sp_name = spec.get("sprite")
             meta = sprites.get(sp_name)

@@ -968,7 +968,7 @@ def _choreo_domino_ripple(scene: dict, accent: str, out_dir: Path, prefix: str) 
     th = _theme_of(scene)
     ink, card_bg, muted = th["ink"], th["card_bg"], th["ink_muted"]
     seed = int(scene.get("variant_seed", 55))
-    steps = scene.get("steps") or ["Spark", "Action", "Habit", "Impact"]
+    steps = list(scene.get("steps") or [])[:4] + [""] * 4
     sprites: dict[str, Any] = {}
 
     for i in range(4):
@@ -994,6 +994,14 @@ def _choreo_domino_ripple(scene: dict, accent: str, out_dir: Path, prefix: str) 
         {"kind": "line", "p1": [100, 1425], "p2": [1180, 1425], "color": ink, "lw": 5, "from_f": 0.0, "to_f": 1.0},
         {"kind": "arrow", "x": 300, "y": 720, "w": 680, "color": accent, "lw": 7, "from_f": 0.25, "to_f": 0.85},
     ]
+    # Respect a narrated interruption instead of always toppling the whole row.
+    import re
+    if re.search(r"\b(gap|interrupts?|stops?|breaks?)\b", scene.get("narration", ""), re.I):
+        for tile, cx in zip(sprite_plan, (160, 375, 860, 1080)):
+            tile["cx0"] = cx
+        for tile in sprite_plan[2:]:
+            tile.update(ang_mid=0., ang1=0.)
+        vector_plan.pop()
     return sprites, sprite_plan, vector_plan
 
 
@@ -1937,6 +1945,52 @@ def _choreo_atom_quantum_orbit(scene: dict, accent: str, out_dir: Path, prefix: 
     return sprites, sprite_plan, []
 
 
+def _choreo_fractions_diagram(scene: dict, accent: str, out_dir: Path, prefix: str) -> tuple[dict, list[dict], list[dict]]:
+    th = _theme_of(scene)
+    ink, card_bg = th["ink"], th["card_bg"]
+    seed = int(scene.get("variant_seed", 408))
+    sprites: dict[str, Any] = {}
+
+    im_f, df = _make_sprite(860, 420)
+    hand_rect(df, 20, 20, 820, 380, seed=seed, lw=4, color=accent, fill=card_bg, r=20)
+    draw_fitted_text(df, "PARTS OF A WHOLE • 3 / 4", 430, 72, max_w=760, target_size=28, family="noto", fill=accent, bold=True)
+    draw_semantic_prop(df, "fractions", 430, 232, 105, accent=accent, ink=ink, card_bg=card_bg, seed=seed)
+    _save_sprite(sprites, "fractions_card", im_f, out_dir, prefix)
+
+    im_h, dh = _make_sprite(320, 440)
+    draw_stickman_figure(dh, 160, 80, scale=1.0, pose="gesturing", accent_color=accent, ink=ink, head_fill=card_bg, seed=seed + 1)
+    _save_sprite(sprites, "teacher_actor", im_h, out_dir, prefix)
+
+    sprite_plan = [
+        {"sprite": "fractions_card", "anim": "slide_in", "cx0": 540, "cy0": 680, "cx1": 540, "cy1": 720, "w": 860, "from_f": 0.05, "to_f": 1.0},
+        {"sprite": "teacher_actor", "anim": "pop_bounce", "cx0": 260, "cy0": 1150, "w": 320, "from_f": 0.0, "to_f": 1.0},
+    ]
+    return sprites, sprite_plan, []
+
+
+def _choreo_royal_empire_crown(scene: dict, accent: str, out_dir: Path, prefix: str) -> tuple[dict, list[dict], list[dict]]:
+    th = _theme_of(scene)
+    ink, card_bg = th["ink"], th["card_bg"]
+    seed = int(scene.get("variant_seed", 409))
+    sprites: dict[str, Any] = {}
+
+    im_c, dc = _make_sprite(860, 420)
+    hand_rect(dc, 20, 20, 820, 380, seed=seed, lw=4, color=ACCENT_GOLD, fill=card_bg, r=20)
+    draw_fitted_text(dc, "RISE & FALL OF THE CROWN", 430, 72, max_w=760, target_size=30, family="noto", fill=ACCENT_GOLD, bold=True)
+    draw_semantic_prop(dc, "crown", 430, 232, 105, accent=ACCENT_GOLD, ink=ink, card_bg=card_bg, seed=seed)
+    _save_sprite(sprites, "crown_card", im_c, out_dir, prefix)
+
+    im_h, dh = _make_sprite(320, 440)
+    draw_stickman_figure(dh, 160, 80, scale=1.0, pose="pondering", accent_color=ACCENT_GOLD, ink=ink, head_fill=card_bg, seed=seed + 1)
+    _save_sprite(sprites, "ruler_actor", im_h, out_dir, prefix)
+
+    sprite_plan = [
+        {"sprite": "crown_card", "anim": "slide_in", "cx0": 540, "cy0": 680, "cx1": 540, "cy1": 720, "w": 860, "from_f": 0.05, "to_f": 1.0},
+        {"sprite": "ruler_actor", "anim": "pop_bounce", "cx0": 540, "cy0": 1150, "w": 320, "from_f": 0.0, "to_f": 1.0},
+    ]
+    return sprites, sprite_plan, []
+
+
 def _choreo_stoic_pillar_stand(scene: dict, accent: str, out_dir: Path, prefix: str) -> tuple[dict, list[dict], list[dict]]:
     th = _theme_of(scene)
     ink, card_bg = th["ink"], th["card_bg"]
@@ -2716,6 +2770,8 @@ _CHOREO_GENERATORS = {
     "radar_scanner_sweep": _choreo_radar_scanner_sweep,
     "dna_evolution_spiral": _choreo_dna_evolution_spiral,
     "eisenhower_grid_sort": _choreo_eisenhower_grid_sort,
+    "fractions_diagram": _choreo_fractions_diagram,
+    "royal_empire_crown": _choreo_royal_empire_crown,
     "dynamic_synthesizer": _choreo_dynamic_synthesizer,
     "cta_celebration": _choreo_cta_celebration,
 }
@@ -2773,7 +2829,7 @@ class CISSceneIllustrator:
                 h=h,
                 floor_y=floor_y,
                 style_params=style_params,
-                style_id=sid,
+                style_id=sid, location=scene.get("background", ""),
             )
             bg_rendered = True
         except Exception as bg_err:
@@ -2791,7 +2847,7 @@ class CISSceneIllustrator:
             from engine.procedural_object_engine import ProceduralObjectEngine
 
             asset_lib = AssetLibrary({"accent": accent, "fg": th["ink"], "line_width": 4})
-            words = set(re.findall(r"[a-z']+", narr))
+            words = [] if scene.get("stage") else re.findall(r"[a-z']+", narr)
 
             # Determine open side based on hero sprite placement
             hero_on_left = True
@@ -2808,7 +2864,7 @@ class CISSceneIllustrator:
             prop_rendered = False
             # 2a. Check explicit prop planned by storyboard director
             planned_prop = str(scene.get("prop_kind", "")).strip().lower()
-            if planned_prop and planned_prop not in ("spark", "none"):
+            if not scene.get("stage") and planned_prop and planned_prop not in ("spark", "none"):
                 asset_lib.render_asset_aa(comp, planned_prop.upper(), px_x, px_y, int(w * 0.24), int(h * 0.20), color=accent)
                 prop_rendered = True
 
@@ -2974,7 +3030,10 @@ class CISSceneIllustrator:
         choreo = str(scene.get("choreography") or scene.get("composition_type") or "question_burst")
         gen = _CHOREO_GENERATORS.get(choreo, _choreo_question_burst)
 
-        sprites, sprite_plan, vector_plan = gen(scene, accent, out_p.parent, prefix)
+        if scene.get("stage"):
+            sprites, sprite_plan, vector_plan = {}, [], []
+        else:
+            sprites, sprite_plan, vector_plan = gen(scene, accent, out_p.parent, prefix)
         th = _theme_of(scene)
 
         # Contextual Semantic Procedural Prop from 1,025+ Object Catalog
@@ -2984,6 +3043,8 @@ class CISSceneIllustrator:
 
             # Choreographies that already possess hand-crafted props or dual characters
             BUILTIN_FOCAL_CHOREOS = {
+                "domino_ripple",
+                "dynamic_synthesizer",
                 "cta_celebration",
                 "split_mirror_ideal",
                 "two_path_fork",
@@ -3014,6 +3075,8 @@ class CISSceneIllustrator:
                 "crowd_filter",
                 "split_cards_slide",
                 "magnet_orbit",
+                "fractions_diagram",
+                "royal_empire_crown",
             }
 
             is_cta = bool(scene.get("is_cta", False)) or choreo == "cta_celebration"
@@ -3172,6 +3235,9 @@ class CISSceneIllustrator:
             aspect_ratio=self.aspect_ratio,
         )
 
+        if scene.get("stage"):
+            from engine.cis_manifest_renderer import render_stage
+            comp = render_stage(comp, scene["stage"], 1.5, 3., {})
         comp.save(output_path, "PNG")
 
         scene["_sprites"] = sprites

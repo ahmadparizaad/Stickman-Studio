@@ -29,12 +29,13 @@ class ConfigManager:
         "hardware_auto_configured": False,
         "check_updates_on_startup": False,
         "last_update_check_ts": 0,
-        # LLM settings
+        # Embedded GGUF LLM settings (llama.cpp in-process; zero Ollama)
         "llm_model": "auto",
         "llm_context_window": 2048,
         "llm_temperature": 0.7,
+        "llm_gpu_layers": -1,
+        "llm_use_mmap": True,
         "unload_llm_after_planning": True,
-        "ollama_base_url": "http://localhost:11434",
         # TTS settings
         "default_voice": "af_heart",
         "default_speed": 1.0,

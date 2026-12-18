@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterator, Optional
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .assets import AssetLibrary, _hex_to_rgba, _is_dark_hex, _load_ui_font
-from .stickman import POSE_SEQUENCES, StickmanRenderer
+from .stickman import StickmanRenderer, _lerp_joints
+from . import kinematics
 from engine.scene_templates import normalize_scene_for_composer
 from engine.text_sanitizer import VisualTextSanitizer
 from styles.style_packs import (
@@ -112,6 +113,9 @@ class SceneComposer:
         scene: dict,
         duration: float,
         global_start_frame: int = 0,
+        sample_frames: tuple[int, ...] | None = None,
+        stage_canvas: Image.Image | None = None,
+        transparent_bg: bool = False,
     ) -> Iterator[Image.Image]:
         """Stream frames in O(1) memory with style-coherent scenery, actors & FX."""
         # Dynamic Auto / Chameleon Adaptive: synthesize or select bespoke per-scene style
@@ -122,11 +126,16 @@ class SceneComposer:
             if not act and scene.get("characters"):
                 act = str(scene["characters"][0].get("action", ""))
             if self.style == "auto":
+                try:
+                    _raw_idx = scene.get("scene_id", scene.get("id", 1))
+                    _s_idx = int(_raw_idx) - 1
+                except (TypeError, ValueError):
+                    _s_idx = 0
                 scene_pack, scene_sp = synthesize_auto_style_for_scene(
                     narration=narr,
                     emotion=emo,
                     action=act,
-                    scene_idx=int(scene.get("id", 1)) - 1,
+                    scene_idx=_s_idx,
                     topic=str(scene.get("topic", "")),
                     variant=str(self.style_variant or "smart_mix"),
                 )
@@ -145,12 +154,8 @@ class SceneComposer:
         n_frames = max(1, int(round(duration * self.fps)))
         res_scale = max(0.5, min(self.width, self.height) / 540.0)
 
-        # Vary floor height per scene using narration hash — 4 subtle staging variants.
-        # Gives each scene a different ground plane (low-angle, elevated, standard, wide).
-        import hashlib as _hl
-        _narr_seed = int(_hl.md5(str(scene.get("narration", "")).encode()).hexdigest()[:4], 16)
-        _floor_fracs = (0.74, 0.70, 0.76, 0.72)  # standard / elevated / low-angle / mid-wide
-        floor_y = int(self.height * _floor_fracs[_narr_seed % 4])
+        # Match the environment renderer so a continuous walk keeps its feet grounded.
+        floor_y = int(self.height * .74)
 
         bg_name = str(scene.get("background", self.sp.get("default_background", "ABSTRACT"))).upper()
         characters = scene.get("characters", [])
@@ -172,6 +177,10 @@ class SceneComposer:
                 raw_sc = max(0.55, max_char_h / 135.0)
             y_frac = float(c.get("y", 0.62))
             act_c = str(c.get("action", "STAND")).upper()
+            if act_c == "CLIMB":
+                raw_sc = min(raw_sc, self.height*.64/210)
+            if act_c in kinematics.CRATE:
+                raw_sc = min(raw_sc, self.width*.35/76)
             foot_off = 42.0 if act_c in ("SIT", "READ", "WRITE") else 56.0
             if 0.50 <= y_frac <= 0.72:
                 hip_y = float(floor_y) - foot_off * raw_sc
@@ -180,17 +189,30 @@ class SceneComposer:
             char_scales.append(raw_sc)
             char_hips_y.append(hip_y)
 
-        char_configs = self._build_char_configs(characters, n_frames, char_hips_y, res_scale=res_scale)
-        base_bg = AssetLibrary.get_cached_background(
-            bg_name, self.width, self.height, self.sp, style=self.pack.id, scene=scene
-        )
+        from engine.world_state import draw_precipitation, normalize
+        world = normalize(scene.get("world"), bg_name)
+        weather = world.get("weather")
+        night = world.get("light") == "night"
+        char_configs = self._build_char_configs(characters, n_frames, char_hips_y, res_scale=res_scale,
+                                                 sample_frames=sample_frames)
+        kinematics.separate(char_configs, characters, char_scales, self.width)
+        if transparent_bg:
+            base_bg = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        else:
+            base_bg = stage_canvas if stage_canvas is not None else AssetLibrary.get_cached_background(
+                bg_name, self.width, self.height, self.sp, style=self.pack.id, scene=scene
+            )
 
         # Style-aware transition durations (slower/softer for A4 Cozy Storytelling)
         trans_sec = 0.45 if self.sp.get("motion_feel") == "gentle_slow" else 0.30
         n_trans_in = min(n_frames // 3, max(1, int(trans_sec * self.fps))) if trans_in != "CUT" else 0
         n_trans_out = min(n_frames // 3, max(1, int(trans_sec * self.fps))) if trans_out != "CUT" else 0
         headline_text = _extract_headline(scene) if self.sp.get("headline_banner") else ""
-        scene_id = int(scene.get("id", 1))
+        _raw_sid = scene.get("scene_id", scene.get("id", 1))
+        try:
+            scene_id = int(_raw_sid)
+        except (TypeError, ValueError):
+            scene_id = 1
         has_sitting_actor = any(str(c.get("action", "")).upper() in ("SIT", "READ", "WRITE") for c in characters)
 
         layout_arch = str(scene.get("layout_archetype", "STAGE_STANDARD")).upper()
@@ -199,11 +221,27 @@ class SceneComposer:
             "SCALE_CONTRAST", "HERO_PROP_MECHANIC", "KINETIC_CONCEPT_CARD"
         )
 
-        for f in range(n_frames):
+        for offset, f in enumerate(range(n_frames) if sample_frames is None else sample_frames):
             t = f / max(n_frames - 1, 1)
             time_sec = f / float(max(1, self.fps))
-            img = base_bg.copy()
+            img = base_bg.copy() if stage_canvas is None else stage_canvas
 
+            if not transparent_bg and camera in ("TRACK", "PAN_LEFT", "PAN_RIGHT", "REVEAL") and stage_canvas is None and not is_archetype_layout:
+                # 2.5D depth: distant scenery follows part of lens translation while keeping ground level fixed.
+                if camera == "TRACK" and char_configs:
+                    subject = char_configs[0]["positions"][offset][0] / self.width
+                    pan_bias = max(-1.0, min(1.0, 2.0 * subject - 1.0))
+                elif camera == "PAN_LEFT":
+                    pan_bias = 1.0 - 2.0 * self._ease_in_out(t)
+                elif camera == "PAN_RIGHT":
+                    pan_bias = -1.0 + 2.0 * self._ease_in_out(t)
+                else:
+                    pan_bias = (1.0 - self._ease_in_out(t)) * 0.6
+                pad = max(1, int(self.width * 0.05))
+                left = int(pad * (1.0 - pan_bias))
+                img = base_bg.crop((left, 0, self.width - 2 * pad + left, self.height)).resize(
+                    (self.width, self.height), Image.Resampling.BILINEAR)
+            draw_precipitation(img, weather, time_sec, dark=night)
             if is_archetype_layout:
                 if layout_arch == "SPLIT_SCREEN":
                     self._render_split_screen(img, scene, t, time_sec, res_scale, floor_y)
@@ -224,26 +262,94 @@ class SceneComposer:
                     defer_foreground=has_sitting_actor,
                 )
 
-                # Precompute animated joints per character
+            # Precompute animated joints per character (with Phase 5 sequential tracks, vehicle anchors & timed dialogue)
                 char_joints_list = []
+                obj_states = getattr(self, "_obj_states_by_id", {})
+                active_dialogue: dict[str, str] = {}
+                for dlg in scene.get("dialogue_tracks") or []:
+                    if not isinstance(dlg, dict):
+                        continue
+                    ds = float(dlg.get("start_s", 0.0) or 0.0)
+                    dd = max(0.2, float(dlg.get("duration_s", 2.0) or 2.0))
+                    if ds <= time_sec <= ds + dd:
+                        sp_key = str(dlg.get("speaker_id") or dlg.get("speaker_name") or "").lower()
+                        if sp_key and dlg.get("text"):
+                            active_dialogue[sp_key] = str(dlg["text"])
+
                 for idx_c, (char, cfg) in enumerate(zip(characters, char_configs)):
-                    px, py = cfg["positions"][f]
+                    px, py = cfg["positions"][offset]
                     action = str(char.get("action", "STAND")).upper()
                     facing = char.get("facing", "right")
                     scale = char_scales[idx_c]
+                    t_eval = t
+                    time_eval = time_sec
+                    start_px_ref = self.width * float(char.get("start_x", 0.5))
+                    tr_state = kinematics.evaluate_action_tracks(char, characters, time_sec, duration)
+                    if tr_state is not None:
+                        px = tr_state["x_frac"] * self.width
+                        action = tr_state["action"]
+                        facing = tr_state["facing"]
+                        t_eval = tr_state["local_t"]
+                        time_eval = tr_state["local_time_sec"]
+                        start_px_ref = tr_state["start_x"] * self.width
+                    attached_id = (tr_state.get("attached_to") if tr_state else None) or char.get("attached_to")
+                    if not attached_id and action in ("RIDE", "DRIVE"):
+                        for oid, ost in obj_states.items():
+                            if "seat" in (ost.get("anchors") or {}):
+                                attached_id = oid
+                                break
+                    attached_obj = obj_states.get(attached_id) if attached_id else None
+                    if attached_obj and "seat" in (attached_obj.get("anchors") or {}):
+                        sx_a, sy_a = attached_obj["anchors"]["seat"]
+                        seat_px = attached_obj["ox"] + sx_a * attached_obj["ow"]
+                        seat_py = attached_obj["oy"] + sy_a * attached_obj["oh"]
+                        px, py = float(seat_px), float(seat_py)
+
                     joints = self.renderer.get_animated_joints(
                         action=action,
-                        t_norm=t,
-                        time_sec=time_sec,
+                        t_norm=t_eval,
+                        time_sec=time_eval * float(char.get("motion_speed", 1.0)),
                         scale=scale,
                         facing=facing,
                     )
-                    char_joints_list.append((px, py, scale, facing, joints))
+                    if attached_obj and "seat" in (attached_obj.get("anchors") or {}):
+                        h_anc = attached_obj["anchors"].get("handle")
+                        handle_rel = (
+                            (float(attached_obj["ox"] + h_anc[0] * attached_obj["ow"] - px),
+                             float(attached_obj["oy"] + h_anc[1] * attached_obj["oh"] - py))
+                            if h_anc else None
+                        )
+                        kinematics.pose_vehicle_rider(joints, (0.0, 0.0), handle_rel, scale, facing)
+                    elif action in kinematics.TRAVEL and abs(px - start_px_ref) > 1.0:
+                        distance = abs(px - start_px_ref)
+                        kinematics.plant_stride(joints, distance, scale, facing, action,
+                                                char.get("motion_speed", 1.))
+                    kinematics.act(joints, dict(char, action=action, facing=facing), t_eval, time_eval, scale)
+                    if action in kinematics.CONTACT and action not in ("RIDE", "DRIVE"):
+                        distance = abs(px - start_px_ref)
+                        kinematics.contact_pose(joints, action, t_eval, scale, facing, distance)
+                    previous = (tr_state.get("prev_action") if tr_state and tr_state["local_time_sec"] < 0.24 else char.get("previous_action"))
+                    blend_local = tr_state["local_time_sec"] if tr_state else time_sec
+                    if previous and previous != action and blend_local < .24 and action not in kinematics.CONTACT:
+                        last = max(0., char.get("previous_time", 0.) - 1/self.fps)
+                        speed = char.get("previous_speed", 1.)
+                        prev = self.renderer.get_animated_joints(previous, 1., last*speed,
+                                                                 scale=scale, facing=facing)
+                        if previous in kinematics.TRAVEL and char.get("previous_span"):
+                            kinematics.plant_stride(prev, self.width*char["previous_span"], scale,
+                                                    facing, previous, speed)
+                        old = dict(char, action=previous, emotion=char.get("prior_emotion", "NEUTRAL"))
+                        kinematics.act(prev, old, 1., last, scale)
+                        joints = _lerp_joints(prev, joints, kinematics.smooth(blend_local/.24))
+                    char_joints_list.append((px, py, scale, facing, joints, tr_state))
 
                 # 2. Characters (2x supersampled sprite AA, style outfits & expressions)
-                for idx_c, (char, (px, py, scale, facing, joints)) in enumerate(zip(characters, char_joints_list)):
-                    act_u = str(char.get("action", "STAND")).upper()
-                    if act_u in ("SIT", "READ", "WRITE") and self.pack.primary_outfit != "hide_tunic":
+                for idx_c, (char, (px, py, scale, facing, joints, tr_state)) in enumerate(zip(characters, char_joints_list)):
+                    act_u = str((tr_state or {}).get("action") or char.get("action", "STAND")).upper()
+                    if act_u == "CLIMB":
+                        self.assets.render_asset_aa(img, "LADDER", round(px-24*scale), round(py-136*scale),
+                                                    round(48*scale), round(192*scale), t=t)
+                    if act_u in ("SIT", "READ", "WRITE", "SIT_DOWN", "STAND_UP") and self.pack.primary_outfit != "hide_tunic":
                         # Auto-support any sitting character with a crisp chair right under hips (except stone-age cave floor)
                         cw = max(36, int(38 * scale))
                         ch = max(46, int(60 * scale))
@@ -252,30 +358,58 @@ class SceneComposer:
                         self.assets.render_asset_aa(img, "CHAIR", cx_ch, cy_ch, cw, ch, t=t)
 
                     col = char.get("color") or self._get_character_color(char.get("id", f"P{idx_c}"), idx_c)
-                    base_emo = str(char.get("emotion") or scene.get("emotion") or "NEUTRAL").upper()
+                    base_emo = str((tr_state or {}).get("emotion") or char.get("emotion") or scene.get("emotion") or "NEUTRAL").upper()
                     # Dynamic in-scene emotional beat transition:
                     # Reactions snap in at beat t >= 0.28 (anticipation -> shock/cringe/happy)
-                    if base_emo in ("SURPRISED", "SHOCKED", "CRINGE", "DISGUST") and t < 0.28:
+                    if base_emo in ("SURPRISED", "SHOCKED", "CRINGE", "DISGUST") and t < 0.28 and tr_state is None:
                         emo = "CALM" if "BED" in act_u or act_u == "STAND" else "NEUTRAL"
-                    elif base_emo in ("HAPPY", "EXCITED") and t < 0.20:
+                    elif base_emo in ("HAPPY", "EXCITED") and t < 0.20 and tr_state is None:
                         emo = "NEUTRAL"
                     else:
                         emo = base_emo
 
+                    if char.get("prior_emotion") and t < .18 and tr_state is None:
+                        emo = char["prior_emotion"]
                     is_fem = bool(char.get("gender") == "female" or str(char.get("name", "")).lower() in ("maya", "female") or char.get("id") == "person_b")
                     acc = char.get("accessory") or ("ponytail" if is_fem else None)
                     eff_outfit = char.get("outfit") or ("feminine_silhouette" if is_fem else None)
-                    talk = bool(char.get("speaking", idx_c == 0 and len(characters) == 1))
 
-                    # Gaze tracking: Partner's head in dialogue, or focal prop center in solitary scenes
-                    if len(char_joints_list) > 1:
-                        partner_idx = 1 if idx_c == 0 else 0
-                        partner_px, partner_py, _, _, _ = char_joints_list[partner_idx]
-                        gaze_tgt = (float(partner_px), float(partner_py) - 52.0 * scale)
-                    elif primary_prop_center is not None:
-                        gaze_tgt = primary_prop_center
+                    # Timed dialogue tracks override/trigger speech bubble + talking state cleanly
+                    cid_low = str(char.get("id", "")).lower()
+                    cname_low = str(char.get("name", "")).lower()
+                    timed_line = active_dialogue.get(cid_low) or active_dialogue.get(cname_low) or ""
+                    track_line = str((tr_state or {}).get("speech") or "")
+                    if scene.get("dialogue_tracks"):
+                        active_speech_line = timed_line or track_line
+                        talk = bool(timed_line or track_line)
                     else:
-                        gaze_tgt = None
+                        active_speech_line = timed_line or track_line or str(char.get("speech", ""))
+                        talk = bool(timed_line or track_line or char.get("speaking", idx_c == 0 and len(characters) == 1))
+
+                    # Continuous Gaze Tracking: explicit gaze_target (object ID/description or partner) -> partner -> prop
+                    explicit_gaze = (tr_state.get("gaze_target") if tr_state else None) or char.get("gaze_target") or char.get("look_at")
+                    gaze_tgt: Optional[tuple[float, float]] = None
+                    if explicit_gaze:
+                        gref = str(explicit_gaze).lower().strip()
+                        if gref in obj_states:
+                            gaze_tgt = (obj_states[gref]["cx"], obj_states[gref]["cy"])
+                        else:
+                            for oid, ost in obj_states.items():
+                                if gref in oid.lower() or gref in str(ost.get("description", "")).lower():
+                                    gaze_tgt = (ost["cx"], ost["cy"])
+                                    break
+                        if gaze_tgt is None:
+                            for c_other, j_other in zip(characters, char_joints_list):
+                                if gref in (str(c_other.get("id", "")).lower(), str(c_other.get("name", "")).lower()):
+                                    gaze_tgt = (float(j_other[0]), float(j_other[1]) - 52.0 * j_other[2])
+                                    break
+                    if gaze_tgt is None:
+                        if len(char_joints_list) > 1:
+                            partner_idx = 1 if idx_c == 0 else 0
+                            partner_px, partner_py = char_joints_list[partner_idx][0], char_joints_list[partner_idx][1]
+                            gaze_tgt = (float(partner_px), float(partner_py) - 52.0 * scale)
+                        elif primary_prop_center is not None:
+                            gaze_tgt = primary_prop_center
 
                     env_idx = global_start_frame + f
                     mouth_lvl: Optional[float] = None
@@ -299,13 +433,20 @@ class SceneComposer:
                         speaking=talk,
                         accessory=acc,
                         outfit_override=eff_outfit,
-                        char_index=1 if is_fem else idx_c,
+                        char_index=1 if is_fem else (0 if char.get("name") else idx_c),
+                        ground_offset=(floor_y-py) if act_u in ("JUMP", "CELEBRATE", "TRIUMPH_FIST", "CLIMB") else None,
                         gaze_target=gaze_tgt,
                         mouth_openness=mouth_lvl,
                     )
 
                     # Held object attached cleanly to active hand + arc transfer for GIVE->RECEIVE
                     held = char.get("held_object", "")
+                    if act_u in kinematics.CRATE:
+                        dx, dy = kinematics.crate_center(act_u, t)
+                        sign = -1 if facing == "left" else 1
+                        self.assets.render_asset_aa(img, "CRATE", round(px+(sign*dx-24)*scale),
+                                                    round(py+(dy-24)*scale), round(48*scale), round(48*scale), t=t)
+                        held = ""
                     if not held:
                         if any(k in act_u for k in ("PHONE", "SCROLL_PHONE")):
                             held = "PHONE"
@@ -322,8 +463,8 @@ class SceneComposer:
                             )
                             pass_t = max(0.0, min(1.0, (t - 0.25) / 0.45))
                             ease_p = self._ease_in_out(pass_t)
-                            hx = int(_lerp(hx, rhx, ease_p * 0.72))
-                            hy = int(_lerp(hy, rhy, ease_p * 0.72) - math.sin(ease_p * math.pi) * 20 * res_scale)
+                            hx = int(_lerp(hx, rhx, ease_p))
+                            hy = int(_lerp(hy, rhy, ease_p) - math.sin(ease_p * math.pi) * 20 * res_scale)
                         obj_sz = int(38 * scale)
                         held_u = str(held).upper()
                         if held_u == "PHONE":
@@ -349,7 +490,7 @@ class SceneComposer:
                     pop = min(1.0, t / 0.16) if t < 0.16 else 1.0
                     pop_ease = 1.0 - (1.0 - pop) ** 3
 
-                    speech = VisualTextSanitizer.sanitize_bubble_text(char.get("speech", ""), kind="speech")
+                    speech = VisualTextSanitizer.sanitize_bubble_text(active_speech_line, kind="speech")
                     if speech and pop_ease > 0.20:
                         lines = textwrap.wrap(speech, width=20)
                         max_len = max(len(ln) for ln in lines) if lines else 1
@@ -387,11 +528,27 @@ class SceneComposer:
                             thought_img=thought_img if pop_ease > 0.45 else None
                         )
 
-            # 3. Camera motion (dynamic zoom/pan with subtle breathing drift on MEDIUM)
-            img = self._apply_camera(img, camera, t)
+            draw_precipitation(img, weather, time_sec, front=True, dark=night)
+            if stage_canvas is not None:
+                yield img
+                continue
 
-            # 4. Style-native dynamic atmosphere + lighting overlays (A3, A4, A6, B3, B4)
-            img = self._apply_style_atmosphere(img, time_sec, t, scene_id, emotion=scene.get("emotion", ""))
+            # 3. Camera motion (dynamic zoom/pan with subtle breathing drift on MEDIUM)
+            if char_joints_list:
+                focus = char_joints_list[0][0] / self.width
+                focus_y = (char_joints_list[0][1] - 58.0 * char_scales[0]) / self.height
+            else:
+                focus = .5
+                focus_y = .48
+            img = self._apply_camera(img, camera, t, subject_x=focus, subject_y=focus_y)
+
+            # 4. Style-native dynamic atmosphere + lighting overlays (skip opaque washes on transparent alpha exports)
+            if not transparent_bg:
+                img = self._apply_style_atmosphere(
+                    img, time_sec, t, scene_id,
+                    emotion=scene.get("emotion", ""),
+                    lighting=scene.get("lighting"),
+                )
 
             # 5. Atmosphere, optional Editor Badge, and Creator Brand Watermark
             if self.sp.get("presenter_pip"):
@@ -411,12 +568,13 @@ class SceneComposer:
                 flash_ov = Image.new("RGBA", (self.width, self.height), (255, 255, 255, flash_a))
                 img.alpha_composite(flash_ov)
 
-            # 7. Streaming transitions
-            if n_trans_in and f < n_trans_in:
-                img = self._apply_single_transition(img, trans_in, f / n_trans_in, at_start=True, frame_idx=f)
-            elif n_trans_out and f >= n_frames - n_trans_out:
-                rem = (n_frames - 1 - f) / n_trans_out
-                img = self._apply_single_transition(img, trans_out, rem, at_start=False, frame_idx=f)
+            # 7. Streaming transitions (skip full-frame color transitions on transparent overlay exports)
+            if not transparent_bg:
+                if n_trans_in and f < n_trans_in:
+                    img = self._apply_single_transition(img, trans_in, f / n_trans_in, at_start=True, frame_idx=f)
+                elif n_trans_out and f >= n_frames - n_trans_out:
+                    rem = (n_frames - 1 - f) / n_trans_out
+                    img = self._apply_single_transition(img, trans_out, rem, at_start=False, frame_idx=f)
 
             yield img
 
@@ -1038,30 +1196,55 @@ class SceneComposer:
         primary_prop_center: Optional[tuple[float, float]] = None
         size_boost = 1.25 if height > width * 1.1 else 1.05
 
-        for idx, obj in enumerate(scene.get("objects", [])):
+        self._obj_states_by_id: dict[str, dict[str, Any]] = {}
+        sorted_objs = sorted(
+            enumerate(scene.get("objects", [])),
+            key=lambda pair: int(pair[1].get("layer_z", 10)) if isinstance(pair[1], dict) else 10,
+        )
+        for seq_i, (orig_idx, obj) in enumerate(sorted_objs):
+            if isinstance(obj, dict) and not obj.get("visible", True):
+                continue
             asset = str(obj.get("asset", "")).upper()
             x_frac = float(obj.get("x", 0.5))
             y_frac = float(obj.get("y", 0.5))
             motion = str(obj.get("motion", "")).upper()
+            mv = obj.get("movement") if isinstance(obj.get("movement"), dict) else None
+            if mv:
+                mv_t = str(mv.get("type", "")).lower()
+                fx = float(mv.get("from_x", x_frac))
+                tx = float(mv.get("to_x", x_frac))
+                fy = float(mv.get("y", y_frac))
+                prog = max(0.0, min(1.0, t * float(mv.get("speed", 1.0))))
+                if "fly_left_to_right" in mv_t or "drive_left_to_right" in mv_t:
+                    x_frac = fx + (tx - fx) * prog
+                    y_frac = fy - (0.025 * math.sin(prog * math.pi) if "fly" in mv_t else 0.0)
+                elif "fly_right_to_left" in mv_t or "drive_right_to_left" in mv_t:
+                    x_frac = max(fx, tx) - abs(tx - fx) * prog
+                    y_frac = fy - (0.025 * math.sin(prog * math.pi) if "fly" in mv_t else 0.0)
+                elif "hover" in mv_t or "orbit" in mv_t:
+                    x_frac = x_frac + 0.03 * math.sin(prog * math.pi * 2.0)
+                    y_frac = fy + 0.02 * math.cos(prog * math.pi * 2.0)
 
             # Dynamic spring overshoot scale with staggered pop-ups!
-            stagger = idx * 0.08
+            stagger = 0.0 if mv else seq_i * 0.08
             pop_t = max(0.0, min(1.0, (t - stagger) / 0.20))
-            pop_mult = self._spring_pop(pop_t) if pop_t > 0 else 0.0
+            pop_mult = 1.0 if mv else (self._spring_pop(pop_t) if pop_t > 0 else 0.0)
             if pop_mult <= 0.02:
                 continue
 
-            if motion == "FLOAT_UP":
-                y_frac -= 0.055 * t
-            elif motion == "PASS_RIGHT":
-                x_frac += 0.14 * self._ease_in_out(t)
-            elif motion == "PASS_LEFT":
-                x_frac -= 0.14 * self._ease_in_out(t)
-            elif asset not in _GROUND_PROPS and asset not in _TABLETOP_PROPS:
-                y_frac += 0.012 * math.sin(t * math.pi * 2.2 + idx * 1.5)
+            if not mv:
+                if motion == "FLOAT_UP":
+                    y_frac -= 0.055 * t
+                elif motion == "PASS_RIGHT":
+                    x_frac += 0.14 * self._ease_in_out(t)
+                elif motion == "PASS_LEFT":
+                    x_frac -= 0.14 * self._ease_in_out(t)
+                elif asset not in _GROUND_PROPS and asset not in _TABLETOP_PROPS:
+                    y_frac += 0.012 * math.sin(t * math.pi * 2.2 + orig_idx * 1.5)
 
-            raw_w = max(32, int(float(obj.get("width", 0.14)) * base_dim * size_boost))
-            raw_h = max(32, int(float(obj.get("height", 0.14)) * base_dim * size_boost))
+            obj_scale = max(0.2, min(3.0, float(obj.get("scale", 1.0) or 1.0)))
+            raw_w = max(32, int(float(obj.get("width", 0.14)) * base_dim * size_boost * obj_scale))
+            raw_h = max(32, int(float(obj.get("height", 0.14)) * base_dim * size_boost * obj_scale))
             if asset == "COFFEE_CUP":
                 raw_w = min(raw_w, max(24, int(base_dim * 0.088)))
                 raw_h = min(raw_h, max(24, int(base_dim * 0.084)))
@@ -1070,24 +1253,87 @@ class SceneComposer:
             oh = max(24, int(raw_h * pop_mult))
             ox = int(x_frac * width - ow / 2.0)
 
-            if asset in _GROUND_PROPS and y_frac >= 0.45:
+            vec_anchors = obj.get("anchors") or (obj.get("drawing") or {}).get("anchors") or {}
+            is_grounded_vec = (
+                "drawing" in obj
+                and isinstance(vec_anchors, dict)
+                and "base" in vec_anchors
+                and int(obj.get("layer_z", 12)) < 24
+                and not (mv and "fly" in str(mv.get("type", "")).lower())
+            )
+            if asset in _GROUND_PROPS and not mv and y_frac >= 0.45:
                 oy = floor_y - oh + max(2, int(oh * 0.06))
-            elif asset in _TABLETOP_PROPS and table_top_y is not None and y_frac >= 0.42:
+            elif is_grounded_vec and y_frac >= 0.45:
+                base_a_y = float(vec_anchors["base"][1])
+                oy = floor_y - int(base_a_y * oh) + max(2, int(oh * 0.04))
+            elif not mv and asset in _TABLETOP_PROPS and table_top_y is not None and y_frac >= 0.42:
                 oy = table_top_y - oh + max(4, int(oh * 0.20))
             else:
                 oy = int(y_frac * height - oh / 2.0)
 
             # Strict bounds clamping to prevent any cut-off / clipped objects
-            margin = max(16, int(base_dim * 0.02))
+            margin = max(12, int(base_dim * 0.015))
             ox = max(margin, min(ox, width - ow - margin))
-            if asset not in _GROUND_PROPS:
+            if mv or (asset not in _GROUND_PROPS and not is_grounded_vec):
                 oy = max(margin, min(oy, height - oh - margin))
             else:
                 oy = min(oy, height - oh - 8)
 
             if primary_prop_center is None and asset not in ("TABLE", "CHAIR", "WALL", "BRICK_WALL", "SPLIT_DIVIDER"):
                 primary_prop_center = (float(ox + ow / 2.0), float(oy + oh / 2.0))
+            elif mv:
+                # Track moving aerial/vehicle prop cleanly for gaze follow
+                primary_prop_center = (float(ox + ow / 2.0), float(oy + oh / 2.0))
 
+            obj_id = str(obj.get("id") or f"object_{orig_idx + 1:03d}")
+            self._obj_states_by_id[obj_id] = {
+                "id": obj_id,
+                "ox": ox, "oy": oy, "ow": ow, "oh": oh,
+                "cx": float(ox + ow / 2.0), "cy": float(oy + oh / 2.0),
+                "anchors": obj.get("anchors") or (obj.get("drawing") or {}).get("anchors") or {},
+                "description": str(obj.get("description") or asset),
+            }
+
+            # Optional warm radial illumination halo (lamps, headlights, glowing props)
+            if obj.get("glow"):
+                g_int = max(0.2, min(2.0, float(obj.get("glow_intensity", 0.85) or 0.85)))
+                g_hex = str(obj.get("glow_color") or "#FFD54F").lstrip("#")
+                try:
+                    gr, gg, gb = int(g_hex[0:2], 16), int(g_hex[2:4], 16), int(g_hex[4:6], 16)
+                except Exception:
+                    gr, gg, gb = (255, 213, 79)
+                halo_r = int(max(ow, oh) * (0.68 + 0.18 * g_int))
+                hcx = ox + ow // 2
+                anchors = obj.get("anchors") or (obj.get("drawing") or {}).get("anchors") or {}
+                bulb = anchors.get("bulb") if isinstance(anchors, dict) else None
+                hcy = oy + int(float(bulb[1]) * oh) if bulb else (oy + oh // 2)
+                hov = Image.new("RGBA", (halo_r * 2, halo_r * 2), (0, 0, 0, 0))
+                hd = ImageDraw.Draw(hov)
+                steps = 9
+                for si in range(steps):
+                    frac = 1.0 - (si / float(steps))
+                    rr = max(3, int(halo_r * frac))
+                    a_step = int(min(180, max(2, 22.0 * (1.0 - frac * 0.55) * g_int)))
+                    hd.ellipse([halo_r - rr, halo_r - rr, halo_r + rr, halo_r + rr], fill=(gr, gg, gb, a_step))
+                img.alpha_composite(hov, (hcx - halo_r, hcy - halo_r)) if img.mode == "RGBA" else img.paste(hov, (hcx - halo_r, hcy - halo_r), hov)
+
+            rot_deg = float(obj.get("rotation", 0.0) or 0.0)
+            if "drawing" in obj:
+                from engine.vector_drawing import render_drawing
+                if abs(rot_deg) > 0.25:
+                    pad_box = max(ow, oh) + 8
+                    tmp_tile = Image.new("RGBA", (pad_box, pad_box), (0, 0, 0, 0))
+                    render_drawing(tmp_tile, obj["drawing"], ((pad_box - ow) // 2, (pad_box - oh) // 2, ow, oh), t)
+                    rotated = tmp_tile.rotate(-rot_deg, resample=Image.Resampling.BILINEAR, expand=False)
+                    px_r = ox + (ow - pad_box) // 2
+                    py_r = oy + (oh - pad_box) // 2
+                    img.paste(rotated, (px_r, py_r), rotated)
+                else:
+                    render_drawing(img, obj["drawing"], (ox, oy, ow, oh), t)
+                anchor = obj["drawing"].get("anchors", {}).get("input")
+                if anchor and (orig_idx == 0 or mv):
+                    primary_prop_center = (ox + anchor[0]*ow, oy + anchor[1]*oh)
+                continue
             color = obj.get("color")
             if defer_foreground and (asset == "TABLE" or (asset in _TABLETOP_PROPS and table_top_y is not None)):
                 deferred.append((asset, ox, oy, ow, oh, color))
@@ -1141,6 +1387,7 @@ class SceneComposer:
         t: float,
         scene_id: int,
         emotion: str = "",
+        lighting: Optional[dict[str, Any]] = None,
     ) -> Image.Image:
         sid = self.pack.id
         light = str(self.sp.get("lighting_mode", "clean"))
@@ -1207,6 +1454,33 @@ class SceneComposer:
                 d.rectangle([0, 0, w, h], fill=(226, 232, 240, 38))
             frame = Image.alpha_composite(frame, ov) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), ov)
 
+        elif light == "paper_cutout":
+            # Tactile paper-cut inner diorama mat border + warm subtle drop shadow strip
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
+            pad = max(8, min(w, h) // 48)
+            d.rounded_rectangle([pad, pad, w - pad, h - pad], radius=16, outline=(41, 37, 36, 48), width=max(4, pad // 2))
+            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+
+        elif light == "clay_sculpt":
+            # Soft overhead studio key-light wash giving sculptural roundness
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
+            rx, ry = int(w * 0.42), int(h * 0.30)
+            d.ellipse([w // 2 - rx, -ry // 2, w // 2 + rx, ry], fill=(255, 255, 255, 36))
+            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+
+        elif light == "infographic_grid":
+            # Faint structured coordinate grid for clean educational diagram clarity
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
+            step = max(36, min(w, h) // 14)
+            for gx in range(step, w, step):
+                d.line([(gx, 0), (gx, h)], fill=(15, 23, 42, 16), width=1)
+            for gy in range(step, h, step):
+                d.line([(0, gy), (w, gy)], fill=(15, 23, 42, 16), width=1)
+            frame = Image.alpha_composite(frame.convert("RGBA"), ov)
+
         vignette_s = float(self.sp.get("vignette_strength", 0.0))
         if vignette_s > 0.05:
             frame = self._add_vignette(frame, vignette_s)
@@ -1231,6 +1505,17 @@ class SceneComposer:
                 wash = Image.new("RGBA", (w, h), wash_rgba)
                 self._wash_cache[wkey] = wash
             frame = Image.alpha_composite(frame, wash) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), wash)
+
+        if isinstance(lighting, dict):
+            amb = float(lighting.get("ambient", 1.0) or 1.0)
+            if amb < 0.88:
+                dark_alpha = int(min(130, max(12, (0.90 - amb) * 140)))
+                dk_wash = Image.new("RGBA", (w, h), (10, 16, 36, dark_alpha))
+                frame = Image.alpha_composite(frame, dk_wash) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), dk_wash)
+            warm = float(lighting.get("warmth", 0.0) or 0.0)
+            if warm > 0.05:
+                wm_wash = Image.new("RGBA", (w, h), (255, 195, 90, int(min(55, warm * 45))))
+                frame = Image.alpha_composite(frame, wm_wash) if frame.mode == "RGBA" else Image.alpha_composite(frame.convert("RGBA"), wm_wash)
 
         return frame
 
@@ -1443,8 +1728,8 @@ class SceneComposer:
     # Camera & Transitions
     # ------------------------------------------------------------------
 
-    def _apply_camera(self, frame: Image.Image, camera: str, t: float) -> Image.Image:
-        """Apply dynamic camera framing: punch-in, camera shake, slow zoom, pans, dynamic angles."""
+    def _apply_camera(self, frame: Image.Image, camera: str, t: float, subject_x: float = .5, subject_y: float = .48) -> Image.Image:
+        """Apply dynamic camera framing: punch-in, close-ups, reveal, over-shoulder, shake, pans."""
         cam_upper = str(camera or "").upper().strip()
         if cam_upper in ("DOLLY_IN_SMOOTH", "SLOW_PUSH_IN"):
             cam_upper = "SLOW_ZOOM_IN"
@@ -1464,7 +1749,10 @@ class SceneComposer:
         shake_x, shake_y = 0.0, 0.0
         rot_angle = 0.0
 
-        if cam_upper in ("PUNCH_IN", "SNAP_ZOOM"):
+        if cam_upper == "TRACK":
+            zoom = 1.18
+            cx_frac = .5 + .42*(subject_x-.5)
+        elif cam_upper in ("PUNCH_IN", "SNAP_ZOOM"):
             punch_t = min(1.0, max(0.0, (t - 0.04) / 0.18))
             ease_punch = 1.0 - (1.0 - punch_t) ** 3
             zoom = 1.0 + 0.28 * ease_punch
@@ -1516,10 +1804,31 @@ class SceneComposer:
             cy_frac = 0.51
             rot_angle = 1.2 * math.sin(t * math.pi)
 
-        elif cam_upper in ("CLOSE", "DUTCH_ANGLE"):
-            zoom = 1.35 + 0.06 * self._ease_in_out(t)
-            cx_frac, cy_frac = 0.50, 0.48
-            rot_angle = -2.0 + 1.2 * self._ease_in_out(t)
+        elif cam_upper in ("CLOSE", "CLOSE_UP", "DUTCH_ANGLE"):
+            zoom = 1.38 + 0.06 * self._ease_in_out(t)
+            cx_frac = 0.50 + 0.55 * (subject_x - 0.50)
+            cy_frac = max(0.32, min(0.56, subject_y + 0.06))
+            rot_angle = (-2.0 + 1.2 * self._ease_in_out(t)) if cam_upper == "DUTCH_ANGLE" else 0.0
+
+        elif cam_upper == "EXTREME_CLOSE":
+            zoom = 1.72 + 0.08 * self._ease_in_out(t)
+            cx_frac = 0.50 + 0.72 * (subject_x - 0.50)
+            cy_frac = max(0.28, min(0.52, subject_y + 0.02))
+
+        elif cam_upper == "OVER_SHOULDER":
+            zoom = 1.26 + 0.06 * self._ease_in_out(t)
+            cx_frac = 0.50 + 0.35 * (0.50 - subject_x)
+            cy_frac = max(0.35, min(0.55, subject_y + 0.05))
+
+        elif cam_upper == "REVEAL":
+            ease = self._ease_in_out(t)
+            zoom = 1.36 - 0.34 * ease
+            cx_frac = 0.50 + 0.30 * (1.0 - ease) * (subject_x - 0.50)
+            cy_frac = 0.50 - 0.04 * (1.0 - ease)
+
+        elif cam_upper == "EXTREME_WIDE":
+            zoom = 1.0 + 0.02 * self._ease_in_out(t)
+            cx_frac, cy_frac = 0.50, 0.50
 
         elif cam_upper == "WIDE":
             zoom = 1.04 - 0.04 * self._ease_in_out(t)
@@ -1594,6 +1903,7 @@ class SceneComposer:
         n_frames: int,
         hips_y: list[float],
         res_scale: float = 1.0,
+        sample_frames: tuple[int, ...] | None = None,
     ) -> list[dict]:
         """
         Build frame-by-frame positions and dynamic acting postures.
@@ -1602,79 +1912,33 @@ class SceneComposer:
         configs = []
         feel = self.sp.get("motion_feel", "smooth")
         overshoot = float(self.sp.get("ease_overshoot", 0.0)) * 0.4
-        pose_hold = max(3, self.fps // 6)
-        n_chars = max(1, len(characters))
 
         for idx, char in enumerate(characters):
             action = str(char.get("action", "STAND")).upper()
-            seq = POSE_SEQUENCES.get(action, ["STAND"])
             start_x = float(char.get("start_x", 0.5)) * self.width
             end_x = float(char.get("end_x", char.get("start_x", 0.5))) * self.width
             cy = hips_y[idx] if idx < len(hips_y) else float(char.get("y", 0.62)) * self.height
-            is_locomotion = any(k in action for k in ("WALK", "RUN", "SNEAK", "JUMP"))
-            facing_dir = 1 if char.get("facing", "right") == "right" else -1
-            is_speaking = bool(char.get("speaking", idx == 0 and n_chars == 1))
-
             positions = []
-            poses = []
-            for f in range(n_frames):
+            for f in (range(n_frames) if sample_frames is None else sample_frames):
                 t = f / max(n_frames - 1, 1)
-                eased = self._ease_in_out(t)
+                curve = char.get("easing", "smooth")
+                eased = t if curve == "linear" else 1-(1-t)**3 if curve == "ease_out" else self._ease_in_out(t)
 
                 jump_offset = 0.0
                 if "JUMP" in action:
-                    jump_offset = -abs(math.sin(t * math.pi)) * (65.0 * res_scale)
+                    jump_offset = -kinematics.jump(t) * min(58.*res_scale, self.height*.11)
+                    eased = max(0., min(1., (t-.16)/.64))
                 elif action in ("CELEBRATE", "TRIUMPH_FIST"):
                     jump_offset = -abs(math.sin(t * math.pi * 2.0)) * (32.0 * res_scale)
 
-                # Organic breathing and natural weight shifts
-                sway_hz = 1.6 if feel == "gentle_slow" else 2.2
-                breath_bob = math.cos(t * math.pi * sway_hz * 1.5 + idx) * (2.2 * res_scale)
-
-                if start_x != end_x:
-                    if feel in ("snappy_pop", "bouncy_sketch"):
-                        eased = min(1.04, eased + math.sin(eased * math.pi) * overshoot)
-                    px = _lerp(start_x, end_x, eased)
-                    py = cy + jump_offset + breath_bob
-                else:
-                    weight_shift = math.sin(t * math.pi * sway_hz + idx * 2.1) * (14.0 * res_scale) * facing_dir
-                    delivery_lean = math.sin(t * math.pi) * (22.0 * res_scale) * facing_dir if is_speaking else 0.0
-                    px = start_x + weight_shift + delivery_lean
-                    py = cy + jump_offset + breath_bob
-
+                # Idle breathing belongs to the rig, never slide a stationary root.
+                if feel in ("snappy_pop", "bouncy_sketch") and action not in kinematics.TRAVEL and action != "JUMP":
+                    eased = min(1.04, eased + math.sin(eased * math.pi) * overshoot)
+                px = _lerp(start_x, end_x, eased)
+                py = cy + jump_offset
                 positions.append((px, py))
 
-                # Natural narrative acting timeline (eliminates the rapid 4-frame jitter loop)
-                if is_locomotion:
-                    # Natural rhythmic locomotion cadence (~2.5 steps per second)
-                    step_cadence = max(4, int(self.fps * 0.22))
-                    poses.append(seq[(f // step_cadence) % len(seq)])
-                elif action in ("TYPING_LAPTOP", "COUNT_MONEY", "FIGHT"):
-                    # Quick alternating hand/tool cycles
-                    cycle_cadence = max(3, int(self.fps * 0.16))
-                    poses.append(seq[(f // cycle_cadence) % len(seq)])
-                elif len(seq) == 1:
-                    poses.append(seq[0])
-                elif len(seq) == 2:
-                    # Stand & breathe: slow natural cycle
-                    breath_cadence = max(12, int(self.fps * 1.4))
-                    poses.append(seq[(f // breath_cadence) % len(seq)])
-                else:
-                    # Expressive 3-phase narrative acting:
-                    # Phase 1 (0-18%): Anticipation / Step-in
-                    # Phase 2 (18-72%): Primary expressive delivery hold
-                    # Phase 3 (72-88%): Accent gesture emphasis
-                    # Phase 4 (88-100%): Resolve settle
-                    if t < 0.18:
-                        poses.append(seq[0])
-                    elif t < 0.72:
-                        poses.append(seq[1] if len(seq) > 1 else seq[0])
-                    elif t < 0.88:
-                        poses.append(seq[2] if len(seq) > 2 else seq[-1])
-                    else:
-                        poses.append(seq[-1])
-
-            configs.append({"positions": positions, "poses": poses})
+            configs.append({"positions": positions})
         return configs
 
     @staticmethod

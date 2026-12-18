@@ -685,8 +685,9 @@ class ProceduralObjectEngine:
         cx, cy = x + w // 2, y + h // 2
         rad_x = int(w * 0.40)
         rad_y = int(h * 0.16)
+        r_nuc = max(4, min(w, h) // 10)
         # Nucleus
-        d.ellipse([cx - 10, cy - 10, cx + 10, cy + 10], fill="#EF4444", outline=ink, width=lw)
+        d.ellipse([cx - r_nuc, cy - r_nuc, cx + r_nuc, cy + r_nuc], fill="#EF4444", outline=ink, width=lw)
         # 3 Orbiting Rings
         for ang in (0, 60, 120):
             # Rotated ellipse via parametric points
@@ -703,6 +704,22 @@ class ProceduralObjectEngine:
             d.line(pts + [pts[0]], fill=col, width=max(1, lw - 1))
             # Orbiting electron
             d.ellipse([pts[0][0] - 4, pts[0][1] - 4, pts[0][0] + 4, pts[0][1] + 4], fill="#38BDF8")
+
+    @classmethod
+    def _draw_fractions(cls, d, x, y, w, h, col, ink, lw, t, seed):
+        """Draw a divided fraction disc paired with a proportional bar strip."""
+        rad = max(12, int(min(w, h) * 0.28))
+        cx, cy = x + int(w * 0.34), y + int(h * 0.46)
+        bbox = [cx - rad, cy - rad, cx + rad, cy + rad]
+        d.ellipse(bbox, fill="#F8FAFC", outline=ink, width=lw)
+        d.pieslice(bbox, start=-90, end=180, fill=col, outline=ink, width=lw)
+        d.line([(cx - rad, cy), (cx + rad, cy)], fill=ink, width=max(1, lw - 1))
+        d.line([(cx, cy - rad), (cx, cy + rad)], fill=ink, width=max(1, lw - 1))
+        bx, by, bw, bh = x + int(w * 0.62), y + int(h * 0.28), max(16, int(w * 0.30)), max(12, int(h * 0.42))
+        seg_h = max(4, bh // 4)
+        for idx in range(4):
+            sy0 = by + idx * seg_h
+            d.rectangle([bx, sy0, bx + bw, sy0 + seg_h], fill=col if idx < 3 else "#F8FAFC", outline=ink, width=max(1, lw - 1))
 
     # ------------------------------------------------------------------
     # Domain 13: Entertainment, Music & Art
@@ -1066,6 +1083,7 @@ class ProceduralObjectEngine:
         "SPEECH": _draw_speech_bubble,
         # Science & Education
         "ATOM": _draw_atom_model,
+        "FRACTIONS": _draw_fractions,
         # Music & Art
         "MUSIC": _draw_music_guitar,
         # Fantasy & Medieval
@@ -2037,6 +2055,11 @@ class ProceduralObjectEngine:
         "particle": "ATOM",
         "gravity": "ATOM",
         "nebula": "ATOM",
+        "fraction": "FRACTIONS",
+        "fractions": "FRACTIONS",
+        "numerator": "FRACTIONS",
+        "denominator": "FRACTIONS",
+        "ratio": "FRACTIONS",
         "guitar": "MUSIC",
         "electric_guitar": "MUSIC",
         "piano": "MUSIC",

@@ -221,6 +221,8 @@ class AIBackgroundEngine:
         floor_y: int,
         style_params: dict[str, Any],
         style_id: str = "s1_rsa_whiteboard",
+        location: str = "",
+        world: Optional[dict] = None,
     ) -> None:
         """Synthesize a unique, topic-aligned background tailored to this sentence."""
         text = narration.lower().strip()
@@ -254,6 +256,67 @@ class AIBackgroundEngine:
         else:
             sky_name = cls.SKIES[(seed_int + scene_idx) % len(cls.SKIES)]
             horizon_name = cls.HORIZONS[(seed_int // len(cls.SKIES) + scene_idx * 3) % len(cls.HORIZONS)]
+
+        # A planned location is authoritative across connected beats.
+        places = {
+            "PARK": ("TROPICAL_CLEAR", "FOREST_DECIDUOUS"),
+            "GARDEN": ("DAWN_SUNRISE", "FOREST_DECIDUOUS"),
+            "NATURE_FOREST": ("ALPINE_MIST", "FOREST_PINE"),
+            "FARM": ("DAWN_SUNRISE", "FARM_FIELDS"),
+            "VILLAGE": ("GOLDEN_SUNSET", "VILLAGE_FIELDS"),
+            "BEACH": ("TROPICAL_CLEAR", "BEACH_PALMS"),
+            "DESERT": ("DESERT_HAZE", "DESERT_DUNES"),
+            "MEDIEVAL_CASTLE": ("TWILIGHT_VIOLET", "MEDIEVAL_FORTRESS"),
+            "CASTLE": ("TWILIGHT_VIOLET", "MEDIEVAL_FORTRESS"),
+            "HOME": ("WARM_INTERIOR", "LIVING_ROOM"),
+            "BEDROOM": ("WARM_INTERIOR", "BEDROOM_COZY"),
+            "OFFICE": ("OFFICE_FLUORESCENT", "MODERN_OFFICE_INTERIOR"),
+            "MODERN_OFFICE": ("OFFICE_FLUORESCENT", "MODERN_OFFICE_INTERIOR"),
+            "CITY": ("GOLDEN_SUNSET", "CITY_SKYSCRAPERS"),
+            "STREET": ("DAWN_SUNRISE", "HIGHWAY_HORIZON"),
+            "STATION": ("DAWN_SUNRISE", "SUBWAY_STATION"),
+            "RAILWAY_STATION": ("DAWN_SUNRISE", "SUBWAY_STATION"),
+            "LIBRARY": ("WARM_INTERIOR", "COZY_LIBRARY_INTERIOR"),
+            "CLASSROOM": ("MINIMAL_STUDIO", "CLASSROOM_INTERIOR"),
+            "GALLERY": ("MINIMAL_STUDIO", "ART_GALLERY"),
+            "CAFE": ("WARM_INTERIOR", "COFFEE_SHOP_CAFE"),
+            "MOUNTAIN": ("ALPINE_MIST", "MOUNTAIN_CRAGS"),
+            "FINANCE": ("OFFICE_FLUORESCENT", "TRADING_FLOOR"),
+            "WORKSHOP": ("WARM_INTERIOR", "WORKSHOP_BENCH"),
+            "SCIENCE_LAB": ("LAB_CLEANROOM", "SCIENCE_LAB"),
+            "SCIENCE_INNOVATION": ("LAB_CLEANROOM", "SCIENCE_LAB"),
+            "SPACE_COSMOS": ("DEEP_COSMOS", "SPACE_SURFACE"),
+            "HOSPITAL": ("LAB_CLEANROOM", "HOSPITAL_CLINIC_INTERIOR"),
+            "HOSPITAL_CLINIC": ("LAB_CLEANROOM", "HOSPITAL_CLINIC_INTERIOR"),
+            "KITCHEN": ("WARM_INTERIOR", "KITCHEN_CHEF"),
+            "FITNESS_GYM": ("DAWN_SUNRISE", "FITNESS_GYM_INTERIOR"),
+            "PARK_FOREST": ("TROPICAL_CLEAR", "FOREST_DECIDUOUS"),
+            "STUDIO": ("MINIMAL_STUDIO", "MINIMAL_ABSTRACT"),
+            "STAGE": ("MINIMAL_STUDIO", "MINIMAL_ABSTRACT"),
+        }
+        if location == "ABSTRACT" or (theme == "STUDIO" and location in ("", "STAGE", "BREAKTHROUGH")):
+            draw.rectangle((0, 0, w, h), fill=bg_hex or ("#111827" if is_dark else "#F8FAFC"))
+            cls._render_floor_terrain(draw, "MINIMAL_ABSTRACT", w, h, floor_y, fg, acc, lw, rng, is_dark)
+            return
+        if location in places:
+            sky_name, horizon_name = places[location]
+            rng = random.Random(location + style_id)
+        elif location in cls.THEME_ENVIRONMENT_MAPPINGS:
+            skies, horizons = cls.THEME_ENVIRONMENT_MAPPINGS[location]
+            rng = random.Random(location + style_id)
+            sky_name, horizon_name = rng.choice(skies), rng.choice(horizons)
+
+        from engine.world_state import normalize
+        conditions = normalize(world, location)
+        light, weather = conditions.get("light"), conditions.get("weather")
+        sky_name = {"sunrise": "DAWN_SUNRISE", "sunset": "GOLDEN_SUNSET",
+                    "night": "TWILIGHT_VIOLET", "day": "TROPICAL_CLEAR"}.get(light, sky_name)
+        if light == "night":
+            is_dark = True
+        elif weather in ("rain", "snow"):
+            sky_name = "RAINY_DRIZZLE" if weather == "rain" else "WINTER_BLIZZARD"
+        if weather == "rain" and not is_dark:
+            sky_name = "OVERCAST"
 
         # 3. Procedural Combinatorial Synthesizer (1,750+ Variations with seed diversity)
         cls.render_procedural_environment(
@@ -296,6 +359,11 @@ class AIBackgroundEngine:
 
         # 3. Render Floor Terrain
         cls._render_floor_terrain(draw, horizon_type, w, h, floor_y, fg, acc, lw, rng, is_dark=is_dark)
+        if sky_type == "WINTER_BLIZZARD":
+            draw.rectangle((0, floor_y, w, h), fill="#B0C9DE" if is_dark else "#F4FAFF")
+            for i in range(8):
+                x, y = rng.random()*w, floor_y+(h-floor_y)*rng.random()
+                draw.ellipse((x-w*.05, y, x+w*.05, y+h*.01), "#D3E1F1")
 
     @classmethod
     def _render_sky_atmosphere(
@@ -371,7 +439,7 @@ class AIBackgroundEngine:
             "SOLAR_ECLIPSE": ("#F8FAFC", "#E2E8F0"),
             "ZEN_MIST": ("#FAF8F5", "#F1F5F9"),
             "AUTUMN_BREEZE": ("#FFEDD5", "#FED7AA"),
-            "WINTER_BLIZZARD": ("#F0F9FF", "#E0F2FE"),
+            "WINTER_BLIZZARD": ("#7192AE", "#C0D7E8"),
             "INDUSTRIAL_HAZE": ("#F4F4F5", "#E4E4E7"),
             "METEOR_SHOWER": ("#EDE9FE", "#DDD6FE"),
             "SUPERNOVA_BLAST": ("#FFE4E6", "#FECDD3"),
@@ -383,6 +451,7 @@ class AIBackgroundEngine:
             "HOLOGRAPHIC_HUD": ("#E0F2FE", "#BAE6FD"),
             "LAB_CLEANROOM": ("#F8FAFC", "#F1F5F9"),
         }
+        light_sky_palettes["OVERCAST"] = ("#7894AA", "#DCE6EC")
         pal = sky_palettes if is_dark else light_sky_palettes
         top_col, bot_col = pal.get(sky_type, ("#0F172A", "#1E293B") if is_dark else ("#FAF8F5", "#F1F5F9"))
         cls._grad(draw, w, floor_y, top_col, bot_col)
@@ -390,7 +459,8 @@ class AIBackgroundEngine:
         # Celestial body or atmospheric highlights
         if sky_type in ("GOLDEN_SUNSET", "DAWN_SUNRISE", "TROPICAL_CLEAR", "AUTUMN_BREEZE"):
             sun_y = int(floor_y * 0.45)
-            draw.ellipse([int(w * 0.75) - 28, sun_y - 28, int(w * 0.75) + 28, sun_y + 28], fill="#FEF08A" if is_dark else "#FDE047")
+            radius = max(3, int(min(w, floor_y)*.065))
+            draw.ellipse([int(w * 0.75) - radius, sun_y - radius, int(w * 0.75) + radius, sun_y + radius], fill="#FEF08A" if is_dark else "#FDE047")
         elif sky_type in ("DEEP_COSMOS", "NEBULA_CLUSTER", "TWILIGHT_VIOLET", "DESERT_STARGAZING", "METEOR_SHOWER"):
             if is_dark:
                 for _ in range(45):
@@ -398,7 +468,9 @@ class AIBackgroundEngine:
                     sz = rng.choice([1, 2, 2, 3])
                     draw.ellipse([sx, sy, sx + sz, sy + sz], fill="#FEF08A" if rng.random() > 0.6 else "#F8FAFC")
                 # Moon
-                draw.ellipse([int(w * 0.80) - 20, int(floor_y * 0.25) - 20, int(w * 0.80) + 20, int(floor_y * 0.25) + 20], fill="#FEF08A")
+                radius = max(3, int(min(w, floor_y)*.052))
+                mx, my = int(w*.8), int(floor_y*.25)
+                draw.ellipse((mx-radius, my-radius, mx+radius, my+radius), fill="#FFF8DC")
             else:
                 draw.arc([int(w * 0.80) - 22, int(floor_y * 0.25) - 22, int(w * 0.80) + 22, int(floor_y * 0.25) + 22], start=40, end=300, fill="#38BDF8", width=3)
         elif sky_type in ("CYBER_SYNTHWAVE", "MATRIX_DIGITAL", "HOLOGRAPHIC_HUD"):
@@ -421,7 +493,28 @@ class AIBackgroundEngine:
         rng: random.Random,
         is_dark: bool = False,
     ) -> None:
-        if "FOREST" in horizon_type:
+        if horizon_type in ("FARM_FIELDS", "VILLAGE_FIELDS", "FOREST_DECIDUOUS"):
+            # Hills, copses and roofs are scaled to the frame and leave a clear centre.
+            for row, color in enumerate(("#254456", "#204553") if is_dark else ("#B4D8C7", "#8DBBA7")):
+                ridge = [(i*w/32, floor_y-h*(.14-row*.06+.05*math.sin(i*.27+row*2))) for i in range(33)]
+                draw.polygon([(0, floor_y), *ridge, (w, floor_y)], fill=color)
+            for i in range(8):
+                x = (i/7+rng.uniform(-.028,.028))*w
+                size = min(h,w)*rng.uniform(.08, .15)
+                if i in (3, 4):
+                    size *= .45
+                y = floor_y-size*.25
+                if horizon_type != "FOREST_DECIDUOUS" and (i == 1 or (horizon_type == "VILLAGE_FIELDS" and i == 5)):
+                    draw.rectangle((x-size*.52, y-size*.62, x+size*.52, y), "#605555" if is_dark else "#F8D8AF")
+                    draw.polygon([(x-size*.68, y-size*.62), (x, y-size), (x+size*.68,y-size*.62)],
+                                 "#593547" if is_dark else "#BE7956")
+                    draw.rectangle((x-size*.11, y-size*.36, x+size*.11,y), "#FDE68A" if is_dark else "#815749")
+                    continue
+                draw.line((x,y,x,y-size), "#545651" if is_dark else "#877464", max(1,int(size*.11)))
+                for dx, dy, radius in ((-.27, 1., .36), (.24, .94, .38), (0, 1.33, .39)):
+                    cx, cy, r = x+dx*size, y-dy*size, radius*size
+                    draw.ellipse((cx-r,cy-r,cx+r,cy+r), "#1A393E" if is_dark else ("#72AB8E" if dx else "#89B996"))
+        elif "FOREST" in horizon_type:
             for i in range(14):
                 tx = int(w * (i / 13.0)) + rng.randint(-12, 12)
                 th = rng.randint(int(h * 0.16), int(h * 0.28))
@@ -471,16 +564,19 @@ class AIBackgroundEngine:
             for dx in (rx0 + int(rack_w * 0.25), rx0 + int(rack_w * 0.75)):
                 draw.rectangle([dx - 18, floor_y - int(h * 0.18), dx + 18, floor_y], fill="#334155" if is_dark else "#CBD5E1", outline=fg, width=2)
         elif "LIBRARY" in horizon_type or "BOOK" in horizon_type:
-            shelf_w = int(w * 0.84)
-            sx0 = (w - shelf_w) // 2
-            shelf_top = floor_y - int(h * 0.40)
-            draw.rectangle([sx0, shelf_top, sx0 + shelf_w, floor_y], fill="#1E293B" if is_dark else "#F1F5F9", outline=fg, width=lw)
-            for sy in range(shelf_top + 45, floor_y, 55):
-                draw.line([(sx0, sy), (sx0 + shelf_w, sy)], fill=fg, width=2)
-                for bx in range(sx0 + 8, sx0 + shelf_w - 20, 18):
-                    if (bx + sy) % 4 != 0:
-                        b_col = acc if (bx % 3 == 0) else (acc2 if (bx % 5 == 0) else ("#64748B" if is_dark else "#94A3B8"))
-                        draw.rectangle([bx, sy - 40, bx + 14, sy], fill=b_col, outline=fg, width=1)
+            # Place the strongest shelf lines away from faces and prop handoffs.
+            palette = ("#52667E", "#776068", "#445068") if is_dark else ("#A4B5BB", "#D3A58F", "#BDAF9B", "#AAC5BF")
+            for sx in (.015, .735):
+                x, sw = int(sx*w), int(w*.25)
+                top = int(.19*h)
+                row = (floor_y-top)/5
+                draw.rectangle((x, top, x+sw, floor_y), "#273449" if is_dark else "#E8D8C0")
+                for i in range(1, 6):
+                    y = int(top+i*row)
+                    for j in range(12):
+                        bx = x+int((j+.55)*sw/13)
+                        draw.rectangle((bx, y-row*rng.uniform(.48,.87), bx+.055*sw, y), rng.choice(palette))
+                    draw.line((x,y,x+sw,y), "#596070" if is_dark else "#C1AC98", max(1,int(h*.007)))
         elif "SPACE" in horizon_type:
             draw.arc([int(w * 0.05), floor_y - int(h * 0.25), int(w * 0.95), floor_y + int(h * 0.25)], start=180, end=360, fill="#38BDF8" if is_dark else "#0284C7", width=lw)
             ax, ay = int(w * 0.75), floor_y - int(h * 0.18)
@@ -507,6 +603,26 @@ class AIBackgroundEngine:
                 b_col = "#22C55E" if bi % 2 == 0 else "#EF4444"
                 draw.line([(bx, bt - 12), (bx, bt + 36)], fill=b_col, width=2)
                 draw.rectangle([bx - 6, bt, bx + 6, bt + 24], fill=b_col, outline=fg, width=1)
+        elif "SCIENCE_LAB" in horizon_type:
+            # Lab board on wall + clean laboratory bench with flasks and test tubes
+            board_col = "#0F172A" if is_dark else "#E2E8F0"
+            draw.rectangle([int(w * 0.14), floor_y - int(h * 0.36), int(w * 0.86), floor_y - int(h * 0.16)], fill=board_col, outline=fg, width=lw)
+            bench_y = floor_y - int(h * 0.15)
+            draw.rectangle([int(w * 0.08), bench_y, int(w * 0.92), floor_y], fill="#1E293B" if is_dark else "#CBD5E1", outline=fg, width=lw)
+            fx = int(w * 0.24)
+            draw.polygon([(fx - 18, bench_y), (fx + 18, bench_y), (fx + 6, bench_y - 34), (fx - 6, bench_y - 34)], fill=acc2, outline=fg, width=2)
+            for ti in range(3):
+                tx = int(w * 0.72) + ti * 18
+                draw.rounded_rectangle([tx - 5, bench_y - 36, tx + 5, bench_y - 4], radius=4, fill=acc if ti % 2 == 0 else acc2, outline=fg, width=2)
+        elif "WORKSHOP" in horizon_type:
+            # Warm wooden craft workbench, rear tool pegboard, and shelf
+            peg_top = floor_y - int(h * 0.38)
+            draw.rectangle([int(w * 0.12), peg_top, int(w * 0.88), floor_y - int(h * 0.16)], fill="#3F2E21" if is_dark else "#E7D5BE", outline=fg, width=lw)
+            bench_y = floor_y - int(h * 0.15)
+            draw.rectangle([int(w * 0.08), bench_y, int(w * 0.92), floor_y], fill="#78350F" if is_dark else "#B45309", outline=fg, width=lw)
+            for tx in (int(w * 0.24), int(w * 0.36), int(w * 0.72)):
+                draw.line([(tx, peg_top + 12), (tx, peg_top + 46)], fill=fg, width=max(2, lw))
+            draw.rectangle([int(w * 0.20), peg_top + 10, int(w * 0.28), peg_top + 18], fill=acc, outline=fg, width=1)
         elif "HOSPITAL" in horizon_type or "CLINIC" in horizon_type or "LAB" in horizon_type:
             draw.rectangle([int(w * 0.15), floor_y - int(h * 0.30), int(w * 0.85), floor_y], fill="#0F172A" if is_dark else "#F1F5F9", outline=fg, width=lw)
             ecg_y = floor_y - int(h * 0.16)
@@ -550,6 +666,19 @@ class AIBackgroundEngine:
             draw.line([(gx0, floor_y), (gx0, gy)], fill=fg, width=lw)
             draw.line([(gx1, floor_y), (gx1, gy)], fill=fg, width=lw)
             draw.rectangle([gx0 - 10, gy, gx1 + 10, gy + int(h * 0.08)], fill="#065F46", outline=fg, width=2)
+        elif "STATION" in horizon_type and "SPACE" not in horizon_type:
+            # Railway / Subway Station platform overhead canopy, slim pillars & clock
+            roof_y = int(h * 0.14)
+            eave_y = int(h * 0.25)
+            draw.polygon([(int(w * 0.06), eave_y), (int(w * 0.14), roof_y), (int(w * 0.86), roof_y), (int(w * 0.94), eave_y)],
+                         fill="#1E293B" if is_dark else "#475569", outline=fg, width=lw)
+            for px in (int(w * 0.18), int(w * 0.82)):
+                draw.rectangle([px - 5, eave_y, px + 5, floor_y], fill="#334155" if is_dark else "#94A3B8", outline=fg, width=max(1, lw - 1))
+            clk_r = max(12, int(min(w, h) * 0.04))
+            clk_cy = eave_y + clk_r + 8
+            draw.ellipse([w // 2 - clk_r, clk_cy - clk_r, w // 2 + clk_r, clk_cy + clk_r], fill="#F8FAFC", outline=fg, width=lw)
+            draw.line([(w // 2, clk_cy), (w // 2, clk_cy - clk_r // 2)], fill=fg, width=2)
+            draw.line([(w // 2, clk_cy), (w // 2 + clk_r // 2, clk_cy)], fill=fg, width=2)
         elif "ART_GALLERY" in horizon_type:
             # Museum gallery wall frames with spotlights
             for idx_f, fx in enumerate((int(w * 0.18), int(w * 0.50), int(w * 0.82))):
@@ -668,8 +797,8 @@ class AIBackgroundEngine:
         rng: random.Random,
         is_dark: bool = False,
     ) -> None:
-        if "FOREST" in horizon_type or "NATURE" in horizon_type:
-            draw.rectangle([0, floor_y, w, h], fill="#166534" if is_dark else "#86EFAC")
+        if "FOREST" in horizon_type or "NATURE" in horizon_type or horizon_type.endswith("_FIELDS"):
+            draw.rectangle([0, floor_y, w, h], fill="#193440" if is_dark else "#AFD6AC")
             draw.line([(0, floor_y), (w, floor_y)], fill=fg, width=lw)
             for i in range(12):
                 gx = rng.randint(10, w - 10)
@@ -682,6 +811,14 @@ class AIBackgroundEngine:
             road_mid = (floor_y + h) // 2
             for rx in range(10, w, 40):
                 draw.line([(rx, road_mid), (rx + 22, road_mid)], fill="#FACC15", width=max(2, lw))
+        elif "STATION" in horizon_type and "SPACE" not in horizon_type:
+            draw.rectangle([0, floor_y, w, h], fill="#1E293B" if is_dark else "#CBD5E1")
+            draw.line([(0, floor_y), (w, floor_y)], fill=fg, width=lw)
+            draw.rectangle([0, floor_y + 6, w, floor_y + 12], fill="#FACC15")
+            track_y1 = floor_y + max(18, int((h - floor_y) * 0.55))
+            track_y2 = floor_y + max(28, int((h - floor_y) * 0.78))
+            draw.line([(0, track_y1), (w, track_y1)], fill="#94A3B8", width=max(2, lw))
+            draw.line([(0, track_y2), (w, track_y2)], fill="#64748B", width=max(2, lw))
         elif "DESERT" in horizon_type:
             draw.rectangle([0, floor_y, w, h], fill="#D97706" if is_dark else "#FDE68A")
             draw.line([(0, floor_y), (w, floor_y)], fill="#78350F" if is_dark else fg, width=lw)
@@ -729,14 +866,7 @@ class AIBackgroundEngine:
         if best_score >= 3:
             return best_theme
 
-        # When score is below threshold, cycle across evocative diverse environments instead of blank studio
-        fallback_pool = [
-            "COZY_LIBRARY", "MODERN_OFFICE", "CITY_SKYLINE", "NATURE_FOREST",
-            "TECH_CYBER_SERVER", "TRADING_FINANCE", "GALLERY_REFLECT", "HIGHWAY_ROAD",
-            "STOIC_PHILOSOPHY", "PSYCHOLOGY_MIND", "STARTUP_BUSINESS", "CAFE_LIFESTYLE"
-        ]
-        h_idx = int(hashlib.md5(lower.encode("utf-8")).hexdigest()[:4], 16) % len(fallback_pool)
-        return fallback_pool[h_idx]
+        return "STUDIO"
 
     # ------------------------------------------------------------------
     # Legacy Environment Renderers

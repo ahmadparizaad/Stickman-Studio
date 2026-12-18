@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "Stickman Studio"
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Atharv Hatwar"
 #define MyAppURL "https://github.com/atharv01h/Stickman-Studio"
 #define MyAppExeName "StickmanStudio.exe"
@@ -106,6 +106,7 @@ var
   FFmpegReusable: Boolean;
   KokoroReusable: Boolean;
   SemanticReusable: Boolean;
+  GGUFReusable: Boolean;
 
 function HasVCRedistX64(): Boolean;
 var
@@ -145,6 +146,26 @@ var
 begin
   Base := ExpandConstant('{localappdata}\{#MyAppInternalData}\models\semantic');
   Result := FileExists(Base + '\model_quantized.onnx') and FileExists(Base + '\tokenizer.json');
+end;
+
+function HasExistingGGUF(): Boolean;
+var
+  Dir1, Dir2: String;
+  FindRec: TFindRec;
+begin
+  Result := False;
+  Dir1 := ExpandConstant('{localappdata}\{#MyAppInternalData}\models\llm');
+  Dir2 := ExpandConstant('{app}\models\llm');
+  if FindFirst(Dir1 + '\*.gguf', FindRec) then
+  begin
+    Result := True;
+    FindClose(FindRec);
+  end
+  else if FindFirst(Dir2 + '\*.gguf', FindRec) then
+  begin
+    Result := True;
+    FindClose(FindRec);
+  end;
 end;
 
 function GetTotalRamMB(): Int64;
@@ -217,6 +238,7 @@ begin
   FFmpegReusable := HasSystemFFmpeg();
   KokoroReusable := HasExistingKokoro();
   SemanticReusable := HasExistingSemantic();
+  GGUFReusable := HasExistingGGUF();
 
   HardwarePage := CreateOutputMsgMemoPage(
     wpLicense,
@@ -242,7 +264,8 @@ begin
     '  - Microsoft Visual C++ x64 Runtime: ' + BoolToStr(VCRedistInstalled, 'Installed (Will reuse)', 'Missing (Auto-install ~25 MB)') + #13#10 +
     '  - FFmpeg & FFprobe: ' + BoolToStr(FFmpegReusable, 'Detected on system', 'Will download FFmpeg 9.1 (~114 MB)') + #13#10 +
     '  - Kokoro-82M Neural Voices: ' + BoolToStr(KokoroReusable, 'Detected in LocalAppData', 'Optional download (~115 MB)') + #13#10 +
-    '  - Neural Semantic Brain (MiniLM-L6): ' + BoolToStr(SemanticReusable, 'Detected in LocalAppData', 'Optional download (~23 MB)') + #13#10 + #13#10 +
+    '  - Neural Semantic Brain (MiniLM-L6): ' + BoolToStr(SemanticReusable, 'Detected in LocalAppData', 'Optional download (~23 MB)') + #13#10 +
+    '  - Embedded LLM (Qwen3 GGUF): ' + BoolToStr(GGUFReusable, 'Detected locally / bundled', 'Optional download via Model Manager') + #13#10 + #13#10 +
     'Note: Hardware GPU acceleration (NVIDIA NVENC / CPU fallback) is configured automatically on launch.';
   HardwarePage.RichEditViewer.Text := Report;
 

@@ -84,6 +84,8 @@ CHOREOGRAPHY_TYPES = [
     "radar_scanner_sweep",
     "dna_evolution_spiral",
     "eisenhower_grid_sort",
+    "fractions_diagram",
+    "royal_empire_crown",
     "dynamic_synthesizer",
     "cta_celebration",
 ]
@@ -623,10 +625,12 @@ def _extract_prop_kind(text: str) -> str:
         ("book", ("book", "books", "read", "reading", "learn", "study", "page", "pages", "knowledge", "wisdom", "school")),
         ("shield", ("boundary", "boundaries", "protect", "safe", "guard", "respect", "defense", "shield")),
         ("clock", ("time", "clock", "hour", "hours", "minute", "minutes", "late", "wait", "deadline", "morning", "timer")),
-        ("lightning", ("anger", "panic", "stress", "anxiety", "overwhelm", "fear", "shock", "storm", "burnout")),
+        ("lightning", ("anger", "panic", "stress", "anxiety", "overwhelm", "shock", "storm", "burnout")),
         ("key", ("secret", "truth", "unlock", "answer", "solution", "clarity", "aware", "awareness")),
         ("mask", ("fake", "pretend", "illusion", "lie", "lies", "manipulat", "hide", "double", "ego")),
-        ("crown", ("win", "success", "goal", "achieve", "confidence", "king", "leader", "power", "dream", "trophy")),
+        ("fractions", ("fraction", "fractions", "numerator", "denominator", "ratio", "thirds", "quarters")),
+        ("atom", ("atom", "atoms", "nucleus", "electron", "protons", "quantum", "molecule")),
+        ("crown", ("win", "success", "goal", "achieve", "confidence", "king", "leader", "power", "dream", "trophy", "crown", "empire", "kingdom", "monarch", "throne")),
         ("brain", ("brain", "mind", "think", "thinking", "overthink", "memory", "focus", "habit", "neural", "synapse")),
         ("sun", ("peace", "calm", "hope", "bright", "light", "heal", "free", "freedom")),
         ("code", ("code", "coding", "software", "tech", "developer", "server", "algorithm", "python", "deploy", "terminal")),
@@ -644,13 +648,13 @@ def _extract_prop_kind(text: str) -> str:
         ("iceberg", ("iceberg", "depth", "surface", "hidden", "below")),
     ]
     for kind, kws in prop_rules:
-        if any(k in words or k in low for k in kws):
+        if any(k in words for k in kws):
             return kind
 
     # Check the 1,000+ procedural object engine catalog
     try:
         from engine.procedural_object_engine import ProceduralObjectEngine
-        for w in words:
+        for w in re.findall(r"[a-z]+", low):
             if w in ProceduralObjectEngine.ALIASES:
                 return ProceduralObjectEngine.ALIASES[w].lower()
     except Exception:
@@ -665,6 +669,7 @@ def _score_choreographies(text: str) -> list[tuple[int, str]]:
     words = set(re.findall(r"[a-z']+", lower))
 
     choreo_phrases: dict[str, tuple[str, ...]] = {
+        "domino_ripple": ("chain reaction", "domino effect"),
         "terminal_code_deploy": ("software engineer", "lines of code", "write code", "cloud server", "deploy code", "run code"),
         "dumbbell_gym_lift": ("working out", "lift weights", "hit the gym", "physical fitness", "heavy weights"),
         "crypto_market_rally": ("stock market", "crypto market", "market rally", "trading stocks", "candlestick chart"),
@@ -729,19 +734,21 @@ def _score_choreographies(text: str) -> list[tuple[int, str]]:
         "radar_scanner_sweep": ("radar", "scanner", "scan", "detect", "detection", "sonar", "sweep", "target", "signal"),
         "dna_evolution_spiral": ("dna", "evolution", "genes", "genetic", "spiral", "biology", "evolve", "mutation", "species"),
         "eisenhower_grid_sort": ("urgent", "important", "priority", "priorities", "matrix", "grid", "delegate", "eliminate", "schedule"),
+        "fractions_diagram": ("fraction", "fractions", "denominator", "numerator", "ratio", "explains", "teacher", "math"),
+        "royal_empire_crown": ("empire", "ancient", "crown", "kingdom", "throne", "monarch", "dynasty"),
         "give_and_withdraw": ("favor", "favour", "favors", "one-sided", "ghosted", "abandon", "selfish", "betrayal", "take-advantage", "unreciprocated"),
-        "boundary_shield": ("boundary", "boundaries", "protect", "respect", "guard", "toxic", "shield", "drama", "refuse", "defend", "limit"),
+        "boundary_shield": ("boundary", "boundaries", "protect", "respect", "guard", "toxic", "shield", "drama", "refuse", "defend", "limit", "fear"),
         "tether_break": ("attach", "attached", "attachment", "illusion", "chain", "chains", "escape", "quit", "release", "free", "freedom", "drop"),
-        "mind_storm_calm": ("anxiety", "anxious", "stress", "stressed", "panic", "overwhelm", "overwhelmed", "storm", "breathe", "calm", "peace", "silence", "quiet", "heal", "healing"),
-        "idea_spark_build": ("learn", "learning", "read", "reading", "book", "books", "study", "write", "idea", "ideas", "wisdom", "knowledge", "craft", "create", "skill"),
-        "two_path_fork": ("path", "easy", "hard", "shortcut", "comfort", "regret", "discipline", "direction", "road", "choose"),
+        "mind_storm_calm": ("anxiety", "anxious", "stress", "stressed", "panic", "overwhelm", "overwhelmed", "storm", "breathe", "calm", "peace", "silence", "quiet", "heal", "healing", "miss", "lonely", "homesick"),
+        "idea_spark_build": ("learn", "learning", "read", "reading", "book", "books", "study", "write", "idea", "ideas", "wisdom", "knowledge", "craft", "create", "skill", "hope", "grows", "workshop", "sprout"),
+        "two_path_fork": ("path", "easy", "hard", "shortcut", "comfort", "regret", "discipline", "direction", "road", "choose", "decision", "decisions", "difficult", "dilemma"),
         "phone_trap": ("phone", "smartphone", "scroll", "scrolling", "screen", "notification", "buzz", "buzzes", "text", "message", "app", "apps", "swipe", "alert", "dopamine"),
         "staircase_climb": ("brick", "bricks", "compound", "compounds", "climb", "stair", "stairs", "level", "habit", "habits", "daily", "build", "progress", "stack", "momentum"),
         "scale_tipping": ("balance", "scale", "weigh", "choice", "choices", "tradeoff", "worth", "cost", "heavy", "either", "value"),
         "domino_ripple": ("domino", "dominoes", "trigger", "triggers", "chain", "ripple", "effect", "spark", "cascade"),
         "mirror_truth": ("mirror", "mirrors", "reflect", "reflection", "reflecting", "honest-look", "self-image"),
         "hourglass_sprint": ("time", "clock", "alarm", "late", "morning", "minute", "minutes", "hour", "wait", "hurry", "rush", "run", "running", "deadline"),
-        "bridge_cross": ("gap", "gaps", "bridge", "across", "obstacle", "wall", "stuck", "fear", "leap", "breakthrough", "disappear", "disappears", "forest", "mountain", "mountains", "river", "nature", "tree", "trees", "woods", "hiking"),
+        "bridge_cross": ("gap", "gaps", "bridge", "across", "obstacle", "wall", "stuck", "leap", "breakthrough", "disappear", "disappears", "forest", "mountain", "mountains", "river", "nature", "tree", "trees", "woods", "hiking"),
         "question_burst": ("overthink", "overthinking", "confused", "curiosity", "puzzle", "mystery", "unsolved"),
         "spotlight_shift": ("spotlight", "attention", "judge", "judging", "stranger", "double", "blame", "credit", "focus", "mistake"),
         "magnet_orbit": ("attract", "pull", "pulls", "energy", "magnet", "relationship", "trust", "loyalty"),
@@ -764,14 +771,15 @@ def _score_choreographies(text: str) -> list[tuple[int, str]]:
         if score > 0:
             hit_scores.append((score, c_name))
 
-    # Give dynamic_synthesizer priority when a rich semantic prop from the 1,025+ catalog is present
-    try:
-        from engine.procedural_object_engine import ProceduralObjectEngine
-        has_prop = any(w in ProceduralObjectEngine.ALIASES for w in words)
-        if has_prop:
-            hit_scores.append((4, "dynamic_synthesizer"))
-    except Exception:
-        pass
+    # Treat explicitly named visual subjects as stronger evidence than aliases.
+    for subject, choreography in (("domino", "domino_ripple"), ("chess", "chess_checkmate_move"),
+                                  ("atom", "atom_quantum_orbit"), ("dumbbell", "dumbbell_gym_lift"),
+                                  ("iceberg", "iceberg_hidden_depth"), ("bridge", "bridge_cross"),
+                                  ("fraction", "fractions_diagram"), ("fractions", "fractions_diagram"),
+                                  ("empire", "royal_empire_crown"), ("crown", "royal_empire_crown"),
+                                  ("workshop", "idea_spark_build")):
+        if words.intersection((subject, subject+"s", subject+"es")):
+            hit_scores.append((10, choreography))
 
     # Neural Semantic Brain Integration for CIS mode (MiniLM-L6 ONNX Transformer)
     try:
@@ -779,7 +787,7 @@ def _score_choreographies(text: str) -> list[tuple[int, str]]:
         brain = SemanticSceneBrain.get_instance()
         if brain._initialized:
             n_met, n_m_score = brain.match_best_metaphor(text)
-            if n_met and n_m_score >= 0.16:
+            if n_met and n_m_score >= .36 and not hit_scores:
                 metaphor_cis_map = {
                     "EXPONENTIAL_COMPOUND": "compound_interest_snowball",
                     "ICEBERG_DEPTH": "iceberg_hidden_depth",
@@ -803,7 +811,7 @@ def _score_choreographies(text: str) -> list[tuple[int, str]]:
                     hit_scores.append((int(n_m_score * 20), mapped_choreo))
 
             n_arch, n_a_score = brain.match_best_archetype(text)
-            if n_arch and n_a_score >= 0.18:
+            if n_arch and n_a_score >= .45 and not hit_scores:
                 archetype_cis_map = {
                     "SPLIT_SCREEN": "split_cards_slide",
                     "FULLSCREEN_INFOGRAPHIC": "compound_interest_snowball",
@@ -834,100 +842,20 @@ def _pick_choreography(
     """Select the strongest script-matched choreography without repetitive cycling."""
     scoring_text = f"{topic}. {text}" if (idx == 0 and topic) else text
     hit_scores = _score_choreographies(scoring_text)
-    best_score = hit_scores[0][0] if hit_scores else 0
-    scored = [c for _, c in hit_scores]
-
-    profile_pools = {
-        "tech_software": [
-            "terminal_code_deploy", "neural_net_synapse", "radar_scanner_sweep",
-            "atom_quantum_orbit", "idea_spark_build", "puzzle_assembly",
-            "rocket_breakthrough", "battery_supercharge", "dynamic_synthesizer",
-        ],
-        "fitness_discipline": [
-            "dumbbell_gym_lift", "battery_supercharge", "staircase_climb",
-            "stoic_pillar_stand", "two_path_fork", "focus_pomodoro_timer",
-            "hamster_wheel_break", "rocket_breakthrough", "dynamic_synthesizer",
-        ],
-        "finance_crypto": [
-            "crypto_market_rally", "compound_interest_snowball", "scale_tipping",
-            "iceberg_hidden_depth", "chess_checkmate_move", "rocket_launchpad_stage",
-            "split_cards_slide", "two_path_fork", "dynamic_synthesizer",
-        ],
-        "space_science": [
-            "atom_quantum_orbit", "rocket_launchpad_stage", "rocket_breakthrough",
-            "radar_scanner_sweep", "dna_evolution_spiral", "puzzle_assembly",
-            "hourglass_sprint", "neural_net_synapse", "dynamic_synthesizer",
-        ],
-        "nature_adventure": [
-            "bridge_cross", "two_path_fork", "rocket_breakthrough",
-            "dna_evolution_spiral", "stoic_pillar_stand", "tether_break",
-            "mind_storm_calm", "hourglass_sprint", "dynamic_synthesizer",
-        ],
-        "education_learning": [
-            "idea_spark_build", "staircase_climb", "puzzle_assembly",
-            "focus_pomodoro_timer", "eisenhower_grid_sort", "chess_checkmate_move",
-            "atom_quantum_orbit", "domino_ripple", "dynamic_synthesizer",
-        ],
-        "history_epic": [
-            "scales_of_justice", "stoic_pillar_stand", "chess_checkmate_move",
-            "iceberg_hidden_depth", "pedestal_bust_trap", "two_path_fork",
-            "rocket_breakthrough", "crowd_filter", "dynamic_synthesizer",
-        ],
-        "relationships_dating": [
-            "phone_trap", "give_and_withdraw", "protective_couple_shield",
-            "notification_fishhook", "split_mirror_ideal", "boundary_shield",
-            "tether_break", "mirror_truth", "dynamic_synthesizer",
-        ],
-        "stoic_wisdom": [
-            "stoic_pillar_stand", "mind_storm_calm", "boundary_shield",
-            "tether_break", "mirror_truth", "lighthouse_fog_beam",
-            "iceberg_hidden_depth", "two_path_fork", "dynamic_synthesizer",
-        ],
-        "psychology": [
-            "give_and_withdraw", "mirror_truth", "question_burst", "boundary_shield",
-            "mind_storm_calm", "tether_break", "phone_trap", "spotlight_shift",
-            "neural_net_synapse", "dopamine_spike_chart", "dynamic_synthesizer",
-        ],
-        "growth_discipline": [
-            "staircase_climb", "two_path_fork", "idea_spark_build", "hourglass_sprint",
-            "domino_ripple", "bridge_cross", "rocket_breakthrough", "scale_tipping",
-            "focus_pomodoro_timer", "compound_interest_snowball", "dynamic_synthesizer",
-        ],
-        "social_contrast": [
-            "give_and_withdraw", "split_cards_slide", "spotlight_shift", "crowd_filter",
-            "boundary_shield", "phone_trap", "scale_tipping", "mirror_truth",
-            "scales_of_justice", "dynamic_synthesizer",
-        ],
-        "story_wisdom": [
-            "tether_break", "mind_storm_calm", "bridge_cross", "mirror_truth",
-            "idea_spark_build", "two_path_fork", "magnet_orbit", "rocket_breakthrough",
-            "stoic_pillar_stand", "dynamic_synthesizer",
-        ],
-    }
-
-    # Boost choreographies matching the detected genre profile
-    domain_heroes = set(profile_pools.get(profile, []))
-    boosted_scores = []
-    for s, c_name in hit_scores:
-        if c_name in domain_heroes:
-            s += 4
-        boosted_scores.append((s, c_name))
-    boosted_scores.sort(key=lambda item: (-item[0], item[1]))
-    scored = [c for _, c in boosted_scores]
-    best_score = boosted_scores[0][0] if boosted_scores else 0
-
-    pool = list(profile_pools.get(profile, CHOREOGRAPHY_TYPES[:-1]))
-    shift = (seed + idx * 7) % len(pool)
-    rotated_pool = pool[shift:] + pool[:shift]
-    candidates = scored + rotated_pool + [c for c in CHOREOGRAPHY_TYPES[:-1] if c not in rotated_pool]
-
-    for c in candidates:
-        if c != prev_choreo and c not in used_choreos and c != "cta_celebration":
-            return c, best_score
-    for c in candidates:
-        if c != prev_choreo and c != "cta_celebration":
-            return c, best_score
-    return pool[idx % len(pool)], best_score
+    # Score only evidenced concepts. A used-set exclusion previously exhausted the
+    # genre pool and eventually picked unrelated choreography with the top score.
+    evidence = {}
+    for score, name in hit_scores:
+        if name in CHOREOGRAPHY_TYPES and name != "cta_celebration":
+            evidence[name] = max(score, evidence.get(name, 0))
+    if not evidence:
+        return "dynamic_synthesizer", 0
+    def rank(name):
+        penalty = 2 * (name == prev_choreo) + (name in used_choreos)
+        tie = (CHOREOGRAPHY_TYPES.index(name) + seed + idx) % len(CHOREOGRAPHY_TYPES)
+        return evidence[name] - penalty, evidence[name], tie
+    chosen = max(evidence, key=rank)
+    return chosen, evidence[chosen]
 
 
 def _pick_motion_preset(choreo: str, profile: str, idx: int, seed: int, prev_motion: str) -> str:
@@ -1032,6 +960,10 @@ def _build_dynamic_scene_fields(
         _short_headline(kw3, 14),
         _short_headline(kw4, 14),
     ]
+    if choreo == "domino_ripple":
+        # A sparse sentence need not invent four abstract labels.
+        steps = [_short_headline(k, 14) for k in kws[:4]]
+        steps += [""] * (4 - len(steps))
     prop_kind = _extract_prop_kind(narration)
 
     bg_wash = theme.get("wash_tints", {}).get(profile, theme["paper_bg"])
@@ -1181,10 +1113,16 @@ class CISStoryboardPlanner:
     def __init__(self, llm_manager=None) -> None:
         self.llm = llm_manager
 
-    def _is_ollama_running(self) -> bool:
+    def _has_embedded_llm(self) -> bool:
+        if not self.llm:
+            return False
+        if hasattr(self.llm, "is_available"):
+            try:
+                return bool(self.llm.is_available())
+            except Exception:
+                return False
         return bool(
-            self.llm
-            and hasattr(self.llm, "check_ollama_running")
+            hasattr(self.llm, "check_ollama_running")
             and self.llm.check_ollama_running()
         )
 
@@ -1198,6 +1136,7 @@ class CISStoryboardPlanner:
         cta_text: str = "",
         cta_audio_text: str = "",
         visual_style: str = "auto",
+        name1: str = "Alex", name2: str = "Maya",
     ) -> list[dict]:
         """Generate a unique multi-choreography storyboard matched to script & visual medium."""
         cleaned = _clean_text(script)
@@ -1231,17 +1170,18 @@ class CISStoryboardPlanner:
 
         # Check for structured story beats & multi-turn dialogue format
         from engine.script_intelligence import ScriptIntelligenceEngine
-        story_beats = ScriptIntelligenceEngine.parse_script_to_story_beats(script)
+        story_beats = ScriptIntelligenceEngine.parse_script_to_story_beats(script, name1, name2)
         dialogue_turns = [
             {
                 "speaker": b.get("speaker", 1),
                 "speaker_name": b.get("speaker_name", "Alex"),
                 "text": b.get("narration", ""),
+                "context": b.get("context"),
             }
             for b in story_beats
         ] if story_beats else []
 
-        if len(dialogue_turns) >= 2:
+        if len(dialogue_turns) >= 2 or any((b.get("context") or {}).get("dialogue") for b in story_beats):
             dialogue_turns = _expand_long_dialogue_turns(dialogue_turns, max_words=34, min_words_per_beat=8)
             logger.info(
                 "CISStoryboardPlanner: Detected %d structured story beats (expanded to %d visual beats); building dialogue storyboard.",
@@ -1252,7 +1192,7 @@ class CISStoryboardPlanner:
                 dialogue_turns, topic, accent_color, chosen_style, profile, seed
             )
         else:
-            if self._is_ollama_running():
+            if self._has_embedded_llm():
                 try:
                     scenes = self._plan_with_llm(
                         cleaned, topic, accent_color, scene_density, profile, chosen_style, seed
@@ -1285,7 +1225,52 @@ class CISStoryboardPlanner:
                 )
             )
 
-        return scenes
+        from engine.scene_contract import validate_scene
+        from engine.procedural_scene_engine import ProceduralSceneEngine
+        from engine.story_context import contact_action, link_board, stage_context
+        # Concrete actions need actual moving actors, even in an illustrated reel.
+        engine = ProceduralSceneEngine()
+        for i, sc in enumerate(scenes):
+            if sc.get("choreography") == "cta_celebration":
+                continue
+            line = sc.get("narration", "")
+            if sc["choreography"] == "domino_ripple":
+                sc["background"] = "ABSTRACT"
+            context = sc.pop("_context", {})
+            if context.get("world"):
+                sc["world"] = context["world"]
+                if sc["choreography"] != "domino_ripple":
+                    sc["background"] = context["location"]
+            elif context.get("location") and sc["choreography"] != "domino_ripple":
+                sc["background"] = context["location"]
+            elif not sc.get("background") and sc["choreography"] != "domino_ripple":
+                grounded_loc = engine._pick_diverse_background(line.lower())
+                if grounded_loc and grounded_loc != "STUDIO":
+                    sc["background"] = grounded_loc
+            needs_stage = context.get("held") or context.get("dialogue") or context.get("world") or contact_action(line.lower())
+            if (not needs_stage and not engine._detect_explicit_action_verb(line.lower())
+                    and sc["choreography"] != "dynamic_synthesizer"):
+                continue
+            if (not context.get("world") and not context.get("held") and not contact_action(line.lower())
+                    and sc["choreography"] != "dynamic_synthesizer"
+                    and not re.search(r"\b(walk\w*|jump\w*|wave\w*|runs?|sprint\w*|ran|cried|fell|fall(?:s|ing)? down|tripped|laugh\w*|typing|typed)\b", line, re.I)):
+                continue
+            stage = engine.generate_scene_for_narration(line, i, len(scenes), topic=topic)
+            stage_context(stage, context)
+            if (stage["_explicit_action"] or context.get("world") or context.get("held") or context.get("dialogue")
+                    or any("drawing" in o for o in stage["objects"])):
+                if sc.get("choreography", "dynamic_synthesizer") in ("dynamic_synthesizer", "spotlight_shift") or stage["_explicit_action"]:
+                    sc["choreography"] = sc["composition_type"] = "dynamic_synthesizer"
+                sc["background"] = stage["background"]
+                sc["stage"] = validate_scene(stage, index=i)
+                # Physical scenes use the actual backdrop, which may be bright even in a dark pack.
+                sc["stage"]["dark_ink_surface"] = False
+                for actor in sc["stage"]["characters"]:
+                    if not actor.get("name"):
+                        actor["color"] = sc["theme"]["ink"]
+                if sc.get("speaker") == 2:
+                    sc["stage"]["characters"][0].update(gender="female", accessory="ponytail")
+        return link_board([validate_scene(sc, "cis", index=i) for i, sc in enumerate(scenes)])
 
     def _plan_dialogue_storyboard(
         self,
@@ -1348,6 +1333,7 @@ class CISStoryboardPlanner:
             sc["speaker"] = speaker
             sc["speaker_name"] = speaker_name
             sc["speaker_badge"] = speaker_name.upper()
+            sc["_context"] = turn.get("context") or {}
             sc["narration"] = narration
             scenes.append(sc)
 

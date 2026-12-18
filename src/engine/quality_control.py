@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 class QualityControlValidator:
     """Pre-export automated inspection and auto-repair system."""
 
+    last_critic_report: dict[str, Any] = {}
+
     @classmethod
     def validate_and_repair(
         cls,
@@ -34,6 +36,9 @@ class QualityControlValidator:
         sentence_audio: list[dict[str, Any]],
         speaker1_name: str = "Alex",
         speaker2_name: str = "Maya",
+        style: str = "s1_rsa_whiteboard",
+        auto_repair: bool = True,
+        frames_by_scene: Any = None,
     ) -> tuple[bool, list[dict[str, Any]], list[str]]:
         """
         Validates the storyboard and audio entries before rendering.
@@ -58,6 +63,9 @@ class QualityControlValidator:
             re.IGNORECASE,
         )
 
+        from engine.scene_contract import validate_scene, repair_runs
+        scenes = [validate_scene(sc, style=style, index=i) if sc.get("characters")
+                  else dict(sc) for i, sc in enumerate(scenes)]
         # 1. Inspect Narration and Cleanliness
         for idx, sc in enumerate(scenes):
             narr = str(sc.get("narration", "")).strip()
@@ -84,6 +92,7 @@ class QualityControlValidator:
                     "emotion": sc.get("emotion", "NEUTRAL"),
                     "speaking": True,
                 }]
+                scenes[idx] = sc = validate_scene(sc, style=style, index=idx)
                 logs.append(f"Auto-Inserted missing character in Scene #{idx + 1} (Speaker {spk}).")
 
             # Enforce Character Consistency & Sanitize On-Screen Text
@@ -93,8 +102,8 @@ class QualityControlValidator:
                 cgen = str(c.get("gender", "")).lower()
                 if cid == "person_b" or cname == n2 or cgen == "female":
                     c["gender"] = "female"
-                    c["accessory"] = "ponytail"
-                    c["outfit"] = "feminine_silhouette"
+                    c.setdefault("accessory", "ponytail")
+                    c.setdefault("outfit", "feminine_silhouette")
                     c["has_eyelashes"] = True
                     c["cheek_blush"] = True
                     if not c.get("color"):
@@ -106,18 +115,8 @@ class QualityControlValidator:
                 if c.get("thought"):
                     c["thought"] = VisualTextSanitizer.sanitize_bubble_text(c["thought"], kind="thought")
 
-        # 2. Check Anti-Repetition: Avoid 3 consecutive identical actions
-        for i in range(2, len(scenes)):
-            a1 = scenes[i - 2].get("action")
-            a2 = scenes[i - 1].get("action")
-            a3 = scenes[i].get("action")
-            if a1 and a1 == a2 == a3:
-                # Rotate action gently
-                fallback = "THINK" if a3 != "THINK" else "POINT_RIGHT"
-                scenes[i]["action"] = fallback
-                for c in scenes[i].get("characters", []):
-                    c["action"] = fallback
-                logs.append(f"Anti-Repetition: Rotated Scene #{i + 1} action from {a3} to {fallback}.")
+        if auto_repair:
+            repair_runs(scenes, logs)
 
         # 3. Audio-Visual Timing Verification
         total_audio_time = sum(float(a.get("duration", 0.0)) for a in sentence_audio)
@@ -129,6 +128,25 @@ class QualityControlValidator:
             diff = round(total_audio_time - total_scene_time + 0.25, 3)
             scenes[-1]["duration"] = round(scenes[-1]["duration"] + diff, 3)
             logs.append(f"Auto-Repaired duration: Padded Scene #{len(scenes)} by +{diff}s to match audio.")
+
+        from engine.visual_critic import VisualCritic
+        if auto_repair:
+            scenes, critic_report = VisualCritic.audit_and_repair(
+                scenes, sentence_audio=sentence_audio, frames_by_scene=frames_by_scene
+            )
+            for rep in critic_report.get("repairs_applied", []):
+                logs.append(f"[VisualCritic Repair] {rep}")
+        else:
+            critic_report = VisualCritic.review_storyboard(
+                scenes, sentence_audio=sentence_audio, frames_by_scene=frames_by_scene
+            )
+        cls.last_critic_report = critic_report
+        logs.append(
+            f"[VisualCritic] mode={critic_report['evaluation_mode']} "
+            f"score={critic_report['overall_score']}/100 warnings={len(critic_report['warnings'])}"
+        )
+        for warn in critic_report.get("warnings", [])[:6]:
+            logs.append(f"[VisualCritic Warning] {warn}")
 
         logs.append("✓ Quality Control passed: Scenes validated and synchronized.")
         return is_healthy, scenes, logs

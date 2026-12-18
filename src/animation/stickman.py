@@ -65,6 +65,20 @@ POSE_SEQUENCES: dict[str, list[str]] = {
     "READ_SCROLL":     ["STAND", "HOLD_OBJECT", "THINK", "HOLD_OBJECT"],
     "WRITE":           ["SIT", "SIT_TYPE", "SIT", "SIT_TYPE"],
     "FALL":            ["STAND", "FALL"],
+    "FALL_DOWN":       ["STAND", "FALL"],
+    "RECOVER":         ["FALL", "STAND_CROUCH", "STAND"],
+    "SIT_DOWN":        ["STAND", "SIT"],
+    "STAND_UP":        ["SIT", "STAND"],
+    "WALK_TO":         ["WALK_1", "WALK_2", "WALK_1", "WALK_2"],
+    "TALK":            ["STAND", "PRESENT_GESTURE", "STAND", "PRESENT_POINT"],
+    "LOOK_AT":         ["STAND", "POINT_UP", "STAND"],
+    "RIDE":            ["SIT"],
+    "DRIVE":           ["SIT"],
+    "CLIMB":           ["STAND", "REACH"],
+    "PUSH":            ["STAND", "GIVE"],
+    "PULL":            ["STAND", "RECEIVE"],
+    "LIFT":            ["STAND", "STAND_CROUCH", "HOLD_OBJECT"],
+    "CARRY":           ["WALK_1", "HOLD_OBJECT", "WALK_2"],
     "STRUGGLE":        ["CONFUSED", "STOP_HAND", "BOW", "SHRUG"],
     "HUNT_SPEAR":      ["STAND_CROUCH", "POINT_RIGHT", "STOP_HAND"],
     "WARM_FIRE":       ["SIT_KNEEL", "GIVE", "SIT_KNEEL"],
@@ -987,6 +1001,35 @@ class StickmanRenderer:
             raw = self._kinematic_walk(time_sec * speed, running=True, bounce_mult=1.3)
         elif act in ("SNEAK", "SNEAK_1", "SNEAK_2"):
             raw = self._kinematic_walk(time_sec * 4.5, running=False, sneak=True, bounce_mult=0.6)
+        elif act in ("CLIMB", "PUSH", "PULL", "LIFT", "CARRY"):
+            raw = _BASE_POSES["STAND"].copy()
+        elif act in ("SIT_DOWN", "STAND_UP"):
+            from .kinematics import smooth
+            seated = {k: (x, y+14) for k, (x, y) in _BASE_POSES["SIT"].items()}
+            progress = smooth((t_norm-.12)/.72)
+            raw = _lerp_joints(_BASE_POSES["STAND"], seated, progress if act == "SIT_DOWN" else 1-progress)
+        elif act in ("FALL", "FALL_DOWN", "RECOVER"):
+            from .kinematics import smooth
+            # Come to rest on the hip and supporting forearm.
+            down = {
+                "head": (48, 29), "neck": (31, 37), "hips": (-6, 50),
+                "l_shoulder": (25, 28), "r_shoulder": (29, 43),
+                "l_elbow": (6, 24), "r_elbow": (14, 54),
+                "l_hand": (-10, 32), "r_hand": (37, 56),
+                "l_knee": (-29, 29), "r_knee": (-34, 50),
+                "l_foot": (-50, 55), "r_foot": (-62, 56),
+            }
+            if act in ("FALL", "FALL_DOWN"):
+                raw = _lerp_joints(_BASE_POSES["STAND"], down, min(1., (t_norm/.68)**2))
+            elif t_norm < .48:
+                raw = _lerp_joints(down, _BASE_POSES["STAND_CROUCH"], smooth(t_norm/.48))
+            else:
+                raw = _lerp_joints(_BASE_POSES["STAND_CROUCH"], _BASE_POSES["STAND"], smooth((t_norm-.48)/.47))
+        elif act == "JUMP":
+            from .kinematics import smooth, jump
+            crouch = smooth(t_norm/.16) if t_norm < .16 else 1-smooth((t_norm-.8)/.2)
+            base = _lerp_joints(_BASE_POSES["STAND"], _BASE_POSES["STAND_CROUCH"], crouch)
+            raw = _lerp_joints(base, _BASE_POSES["JUMP"], jump(t_norm))
         elif act in CYCLICAL_ACTIONS:
             pa_name, pb_name, freq = CYCLICAL_ACTIONS[act]
             pa = _BASE_POSES.get(pa_name, _BASE_POSES["STAND"])
@@ -1070,6 +1113,7 @@ class StickmanRenderer:
         char_index: int = 0,
         gaze_target: Optional[tuple[float, float]] = None,
         mouth_openness: Optional[float] = None,
+        ground_offset: Optional[float] = None,
     ) -> None:
         """
         Render character into a 2x-resolution tight sprite patch and composite cleanly
@@ -1077,7 +1121,7 @@ class StickmanRenderer:
         """
         pad_x = max(110, int(138 * scale))
         pad_top = max(135, int(165 * scale))
-        pad_bot = max(85, int(102 * scale))
+        pad_bot = max(85, int(102 * scale), int((ground_offset or 0) + 10*scale))
         spr_w = pad_x * 2
         spr_h = pad_top + pad_bot
 
@@ -1110,6 +1154,7 @@ class StickmanRenderer:
             char_index=char_index,
             gaze_target=hi_gaze,
             mouth_openness=mouth_openness,
+            ground_offset=ground_offset * aa if ground_offset is not None else None,
         )
 
         bbox = hi_img.getbbox()
@@ -1146,6 +1191,7 @@ class StickmanRenderer:
         char_index: int = 0,
         gaze_target: Optional[tuple[float, float]] = None,
         mouth_openness: Optional[float] = None,
+        ground_offset: Optional[float] = None,
     ) -> None:
         """Draw an expressive, style-tailored 2D character anchored at hip (cx, cy)."""
         p = self.params
@@ -1175,6 +1221,10 @@ class StickmanRenderer:
         lf, rf = pt("l_foot"), pt("r_foot")
         floor_y = max(lf[1], rf[1]) + max(2.0, 2.5 * scale)
         foot_span = max(24.0 * scale, abs(lf[0] - rf[0]) * 0.55 + 12.0 * scale)
+        if ground_offset is not None:
+            separation = max(0., cy + ground_offset - floor_y)
+            foot_span *= 1. / (1. + separation/(100.*scale))
+            floor_y = cy + ground_offset
         shadow_cx = (lf[0] + rf[0]) * 0.5
         shadow_h = max(3.0, 5.2 * scale)
         if tech in ("noir_rim", "glowing_crt") or p.get("bg", "#FFFFFF").startswith("#0"):
@@ -1910,6 +1960,12 @@ class StickmanRenderer:
         elif emotion == "ANGRY":
             draw.line([(cx - eo - 3.8 * scale + shift_x, brow_y - 3.2 * scale), (cx - eo + 4.2 * scale + shift_x, brow_y + 2.0 * scale)], fill=fg, width=brow_w)
             draw.line([(cx + eo + 3.8 * scale + shift_x, brow_y - 3.2 * scale), (cx + eo - 4.2 * scale + shift_x, brow_y + 2.0 * scale)], fill=fg, width=brow_w)
+        elif emotion in ("FEAR", "NERVOUS", "DISAPPOINTED", "EXHAUSTED"):
+            height = 3.2 if emotion in ("FEAR", "NERVOUS") else 1.4
+            for side in (-1, 1):
+                bx = cx + shift_x + side*eo
+                draw.line([(bx-side*3*scale, brow_y-height*scale), (bx+side*3*scale, brow_y+scale)],
+                          fill=fg, width=ew)
         elif emotion == "SAD":
             draw.line([(cx - eo - 3.8 * scale + shift_x, brow_y + 1.8 * scale), (cx - eo + 4.2 * scale + shift_x, brow_y - 2.2 * scale)], fill=fg, width=ew)
             draw.line([(cx + eo + 3.8 * scale + shift_x, brow_y + 1.8 * scale), (cx + eo - 4.2 * scale + shift_x, brow_y - 2.2 * scale)], fill=fg, width=ew)
@@ -1960,7 +2016,13 @@ class StickmanRenderer:
         elif emotion in ("SLEEP", "CALM"):
             # Gentle relaxed slight smile
             draw.arc([mx - mw * 0.5, my - 2 * scale, mx + mw * 0.5, my + 3.2 * scale], start=20, end=160, fill=fg, width=ew)
-        elif emotion == "HAPPY":
+        elif emotion in ("FEAR", "NERVOUS"):
+            draw.arc([mx-mw*.6, my, mx+mw*.6, my+6*scale], 180, 360, fill=fg, width=ew)
+        elif emotion in ("EXHAUSTED", "DISAPPOINTED"):
+            draw.line([(mx-mw*.65, my+scale), (mx, my), (mx+mw*.65, my+scale)], fill=fg, width=ew)
+        elif emotion == "CONFIDENT":
+            draw.line([(mx-mw*.72, my), (mx, my+scale), (mx+mw*.7, my-2*scale)], fill=fg, width=ew)
+        elif emotion in ("HAPPY", "EXCITED"):
             pts = [
                 (mx - mw, my),
                 (mx - mw * 0.5, my + 4.8 * scale),

@@ -12,6 +12,7 @@ Coordinates:
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import os
@@ -168,6 +169,7 @@ class CISPipeline:
         self._cancel_event = threading.Event()
         self._active_proc: Optional[subprocess.Popen] = None
         self.last_script_used: str = ""
+        self.last_scenes_used: list[dict] = []
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -315,12 +317,16 @@ class CISPipeline:
                 cta_text=cta_text,
                 cta_audio_text=cta_audio_text,
                 visual_style=visual_style,
+                name1=(params.get("speaker1") or {}).get("name", "Alex"),
+                name2=(params.get("speaker2") or {}).get("name", "Maya"),
             )
 
         if not storyboard:
             _log(log_callback, "Error: Storyboard planner produced no scenes.")
             return None
 
+        from engine.scene_contract import validate_scene
+        storyboard = [validate_scene(sc, "cis", index=i) for i, sc in enumerate(storyboard)]
         chosen_vs = storyboard[0].get("visual_style", "B1")
         _log(log_callback, f"Planned {len(storyboard)} scenes (Style={chosen_vs}, Genre={storyboard[0].get('video_profile')}):")
         for sc in storyboard:
@@ -342,6 +348,10 @@ class CISPipeline:
         )
         illustrator = CISSceneIllustrator(mode=illus_mode, aspect_ratio=fmt)
 
+        from engine.visual_direction import Direction, cis_preview
+        direction = Direction(params, "cis", lambda message: _log(log_callback, message))
+        if illus_mode == "lcm":
+            direction.retries = 0  # Never reload a diffusion model for a diversity retry.
         scene_png_paths: list[str] = []
         total_scenes = len(storyboard)
         try:
@@ -349,12 +359,39 @@ class CISPipeline:
                 if self._cancelled():
                     return None
                 sid = sc.get("scene_id", i + 1)
-                title_slug = sc.get("scene_title", "scene").lower().replace(" ", "_")[:14]
+                title_slug = "".join(c if c.isalnum() else "_" for c in sc["scene_title"].lower()[:14])
                 out_png = str(assets_dir / f"scene{sid:02d}_{title_slug}.png")
-                illustrator.illustrate(sc, out_png)
+                if direction.enabled:
+                    def illustrate(candidate):
+                        if not illustrator.illustrate(candidate, out_png):
+                            raise RuntimeError(f"Illustration failed for scene {sid}")
+                    def preview(candidate):
+                        illustrate(candidate)
+                        return cis_preview(candidate, out_png, direction.size, fmt)
+                    chosen = direction.choose(sc, preview, self._cancelled, restore=illustrate)
+                    if chosen is None or self._cancelled():
+                        return None
+                    storyboard[i] = chosen
+                elif not illustrator.illustrate(sc, out_png):
+                    raise RuntimeError(f"Illustration failed for scene {sid}")
                 scene_png_paths.append(out_png)
                 pct = 15 + int(35 * (i + 1) / total_scenes)
                 _notify_progress(progress_callback, "Creating animations", pct)
+            if direction.enabled and direction.last_frames:
+                from engine.visual_critic import VisualCritic
+                from engine.quality_control import QualityControlValidator
+                critic_rep = VisualCritic.review_storyboard(
+                    storyboard, frames_by_scene=direction.last_frames,
+                    llm_manager=getattr(self, "llm_manager", None),
+                )
+                QualityControlValidator.last_critic_report = critic_rep
+                _log(
+                    log_callback,
+                    f"[VisualCritic] mode={critic_rep['evaluation_mode']} "
+                    f"score={critic_rep['overall_score']}/100 warnings={len(critic_rep['warnings'])}",
+                )
+                direction.last_frames.clear()
+            self.last_scenes_used = copy.deepcopy(storyboard)
         finally:
             if illus_mode == "lcm":
                 try:
@@ -724,6 +761,8 @@ class CISPipeline:
             elapsed = round(time.time() - t_start, 1)
             file_size_mb = round(Path(output_mp4).stat().st_size / (1024 * 1024), 2)
             _log(log_callback, f"✓ Cinematic Illustrated video created successfully in {elapsed}s: {output_mp4} ({file_size_mb} MB)")
+            if not preview_mode and not self._cancelled():
+                direction.finish()
             _notify_progress(progress_callback, "Complete", 100)
             return output_mp4
 

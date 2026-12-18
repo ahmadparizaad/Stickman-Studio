@@ -5,7 +5,10 @@ Performance, and About. Wired directly to LLMManager, TTSManager, and SystemInfo
 from __future__ import annotations
 
 import platform
+import shutil
 import sys
+import threading
+from pathlib import Path
 from typing import Any, Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -26,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -63,11 +67,10 @@ QScrollArea { border: none; }
 
 # Strictly lightweight local models tailored to 8 GB RAM / 4 GB VRAM
 AVAILABLE_MODELS = [
-    ("auto",         "Auto",     "Select fastest reliable model for this laptop"),
-    ("qwen3.5:0.8b", "~550 MB",  "Fast mode (recommended for 8 GB RAM)"),
-    ("qwen3.5:2b",   "~1.4 GB",  "Better quality mode (fits 4 GB VRAM)"),
-    ("qwen2.5:0.5b", "~395 MB",  "Ultra-light fallback"),
-    ("qwen2.5:1.5b", "~934 MB",  "Balanced fallback"),
+    ("auto",            "Auto",      "Select best embedded GGUF for RAM & GPU VRAM"),
+    ("qwen3-1.7b-q4",   "~1.03 GB",  "Recommended default (Qwen3 1.7B Q4_K_M GGUF)"),
+    ("qwen3-4b-q4",     "~2.33 GB",  "Higher-reasoning GGUF for multi-character scripts"),
+    ("qwen2.5-0.5b-q4", "~469 MB",   "Ultra-light fallback for low-RAM or CPU-only"),
 ]
 
 TTS_ENGINES = [
@@ -84,11 +87,16 @@ class _ModelPullThread(QThread):
         super().__init__()
         self.llm = llm_manager
         self.model_name = model_name
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
 
     def run(self) -> None:
         ok = self.llm.pull_model(
             self.model_name,
             progress_callback=lambda s, p: self.progress.emit(s, p),
+            cancel_event=self._cancel_event,
         )
         self.finished_ok.emit(ok, self.model_name)
 
@@ -206,6 +214,7 @@ class SettingsDialog(QDialog):
         self._tabs.addTab(self._build_ai_tab(), "🤖  AI Model")
         self._tabs.addTab(self._build_output_tab(), "🎬  Output")
         self._tabs.addTab(self._build_tts_tab(), "🔊  TTS")
+        self._tabs.addTab(self._build_direction_tab(), "Direction")
         self._tabs.addTab(self._build_perf_tab(), "⚙️  Performance")
         self._tabs.addTab(self._build_about_tab(), "ℹ️  About")
         root.addWidget(self._tabs)
@@ -269,39 +278,43 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(brain_group)
 
-        # 2. External Ollama LLM (Optional)
-        status_group = QGroupBox("External Ollama LLM (Optional — Not Required for Production)")
+        # 2. Embedded Local LLM (In-Process llama.cpp GGUF)
+        status_group = QGroupBox("Embedded Offline LLM (llama.cpp GGUF — Zero Ollama Required)")
         sg = QVBoxLayout(status_group)
         top_row = QHBoxLayout()
-        self._ollama_dot = QLabel("●")
-        self._ollama_dot.setStyleSheet("color: #FF9800; font-size: 18px;")
-        top_row.addWidget(self._ollama_dot)
-        self._ollama_status_lbl = QLabel("Checking Ollama…")
-        top_row.addWidget(self._ollama_status_lbl, stretch=1)
-        test_btn = QPushButton("Test Connection")
-        test_btn.clicked.connect(self._test_ollama)
-        top_row.addWidget(test_btn)
+        self._llm_dot = QLabel("●")
+        self._llm_dot.setStyleSheet("color: #FF9800; font-size: 18px;")
+        top_row.addWidget(self._llm_dot)
+        self._llm_status_lbl = QLabel("Checking embedded GGUF runtime…")
+        top_row.addWidget(self._llm_status_lbl, stretch=1)
+        refresh_btn = QPushButton("Refresh Status")
+        refresh_btn.clicked.connect(self._refresh_llm_status)
+        top_row.addWidget(refresh_btn)
         self._bench_btn = QPushButton("⚡ Benchmark")
         self._bench_btn.clicked.connect(self._on_benchmark)
         top_row.addWidget(self._bench_btn)
+        self._unload_llm_btn = QPushButton("Unload Model")
+        self._unload_llm_btn.setToolTip("Free RAM & VRAM held by the loaded GGUF model")
+        self._unload_llm_btn.clicked.connect(self._on_unload_llm)
+        top_row.addWidget(self._unload_llm_btn)
         sg.addLayout(top_row)
 
         self._bench_lbl = QLabel("Benchmark: not run yet")
         self._bench_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
         sg.addWidget(self._bench_lbl)
 
-        ollama_note = QLabel(
-            "Note: Stickman Studio works 100% offline out-of-the-box using the In-Process Neural Semantic Brain above. "
-            "Ollama is an optional fallback for open-ended text expansion."
+        llm_note = QLabel(
+            "Runs in-process via llama.cpp with mmap & GBNF grammar JSON decoding — zero Ollama or external server. "
+            "Models placed inside Stickman Studio's models/llm directory are discovered automatically."
         )
-        ollama_note.setWordWrap(True)
-        ollama_note.setStyleSheet("color: #777; font-size: 10px; font-style: italic;")
-        sg.addWidget(ollama_note)
+        llm_note.setWordWrap(True)
+        llm_note.setStyleSheet("color: #777; font-size: 10px; font-style: italic;")
+        sg.addWidget(llm_note)
 
         layout.addWidget(status_group)
 
         # Model selection
-        model_group = QGroupBox("Ollama Model Selection (If Using Ollama)")
+        model_group = QGroupBox("Embedded GGUF Model Manager")
         mg = QVBoxLayout(model_group)
         mg.setSpacing(8)
 
@@ -312,10 +325,13 @@ class SettingsDialog(QDialog):
         mg.addWidget(self._model_combo)
 
         size_row = QHBoxLayout()
-        self._model_size_lbl = QLabel("Auto-selects fastest model for your hardware")
+        self._model_size_lbl = QLabel("Auto-selects best GGUF model for your hardware")
         self._model_size_lbl.setStyleSheet("color: #4FC3F7;")
         size_row.addWidget(self._model_size_lbl, stretch=1)
-        self._download_btn = QPushButton("⬇  Download Model")
+        self._import_gguf_btn = QPushButton("📂 Import .gguf…")
+        self._import_gguf_btn.clicked.connect(self._on_import_gguf)
+        size_row.addWidget(self._import_gguf_btn)
+        self._download_btn = QPushButton("⬇  Download GGUF")
         self._download_btn.clicked.connect(self._on_download_model)
         size_row.addWidget(self._download_btn)
         mg.addLayout(size_row)
@@ -338,6 +354,19 @@ class SettingsDialog(QDialog):
             "Temperature", 1, 10, 7, lambda v: f"{v / 10:.1f}"
         )
         pg.addWidget(temp_w)
+
+        gpu_row = QHBoxLayout()
+        gpu_row.addWidget(QLabel("GPU Offload Layers"))
+        self._gpu_layers_combo = QComboBox()
+        for label, val in (
+            ("Auto (Fit free VRAM / CPU fallback)", -1),
+            ("CPU Only (0 GPU layers)", 0),
+            ("Balanced (16 GPU layers)", 16),
+            ("Max Offload (35 GPU layers)", 35),
+        ):
+            self._gpu_layers_combo.addItem(label, val)
+        gpu_row.addWidget(self._gpu_layers_combo, stretch=1)
+        pg.addLayout(gpu_row)
         layout.addWidget(param_group)
 
         layout.addStretch()
@@ -390,6 +419,79 @@ class SettingsDialog(QDialog):
 
         layout.addStretch()
         return tab
+
+    def _build_direction_tab(self):
+        tab = self._scrollable_tab()
+        layout = tab.layout()
+        self._repair = QCheckBox("Check rendered samples and repair repeated scenes")
+        self._repair.setChecked(True)
+        layout.addWidget(self._repair)
+        layout.addWidget(QLabel("Preview budget per generated scene"))
+        self._profile = QComboBox()
+        for label, value in (("Low · 192 px · 1 retry", "low"),
+                             ("Balanced · 288 px · 2 retries", "balanced"),
+                             ("High · 432 px · 3 retries", "high")):
+            self._profile.addItem(label, value)
+        self._profile.setCurrentIndex(1)
+        layout.addWidget(self._profile)
+        layout.addWidget(QLabel("Composition seed"))
+        self._seed = QSpinBox()
+        self._seed.setRange(0, 2147483647)
+        self._seed.setValue(17)
+        layout.addWidget(self._seed)
+        layout.addWidget(QLabel("Visual diversity"))
+        self._diversity = QSpinBox()
+        self._diversity.setRange(0, 100)
+        self._diversity.setSuffix("%")
+        self._diversity.setValue(75)
+        layout.addWidget(self._diversity)
+        layout.addWidget(QLabel("Creativity level"))
+        self._creativity = QSpinBox()
+        self._creativity.setRange(0, 100)
+        self._creativity.setSuffix("%")
+        self._creativity.setValue(65)
+        layout.addWidget(self._creativity)
+        layout.addWidget(QLabel("Animation intensity"))
+        self._anim_intensity = QSpinBox()
+        self._anim_intensity.setRange(20, 150)
+        self._anim_intensity.setSuffix("%")
+        self._anim_intensity.setValue(100)
+        layout.addWidget(self._anim_intensity)
+        layout.addWidget(QLabel("Visual complexity"))
+        self._complexity = QComboBox()
+        for label, value in (("Low · Fast minimal layers", "low"),
+                             ("Balanced · Standard scenery & props", "balanced"),
+                             ("Rich · Full 2.5D & particles", "rich")):
+            self._complexity.addItem(label, value)
+        self._complexity.setCurrentIndex(1)
+        layout.addWidget(self._complexity)
+        self._memory = QCheckBox("Remember successful exports for this script and topic")
+        self._global_memory = QCheckBox("Share visual fingerprints across local projects")
+        self._memory.toggled.connect(self._global_memory.setEnabled)
+        self._global_memory.setEnabled(False)
+        layout.addWidget(self._memory)
+        layout.addWidget(self._global_memory)
+        note = QLabel("Only local hashes and counts are saved. Edited storyboards bypass automatic changes. "
+                      "Turn memory off for repeatable comparisons.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        reset = QPushButton("Clear all local visual history")
+        reset.clicked.connect(self._clear_history)
+        layout.addWidget(reset)
+        layout.addStretch()
+        return tab
+
+    def _clear_history(self):
+        if QMessageBox.question(self, "Clear history", "Delete visual history for every project?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        from engine.visual_memory import VisualMemory
+        import sqlite3
+        try:
+            VisualMemory().reset()
+            QMessageBox.information(self, "Visual history", "Local visual history cleared.")
+        except (sqlite3.Error, OSError) as exc:
+            QMessageBox.warning(self, "Could not clear history", str(exc))
 
     def _build_tts_tab(self) -> QWidget:
         tab = self._scrollable_tab()
@@ -606,7 +708,7 @@ class SettingsDialog(QDialog):
 
     def _refresh_runtime_statuses(self) -> None:
         self._refresh_semantic_brain_status()
-        self._test_ollama()
+        self._refresh_llm_status()
         self._refresh_tts_status()
 
     def _refresh_semantic_brain_status(self) -> None:
@@ -718,31 +820,76 @@ class SettingsDialog(QDialog):
     # Slots
     # ------------------------------------------------------------------
 
-    def _test_ollama(self) -> None:
-        if self._llm and self._llm.check_ollama_running():
-            installed = [m.get("name", "") for m in self._llm.get_installed_models()]
-            loc = self._llm.get_model_run_location()
-            self._ollama_dot.setStyleSheet("color: #4CAF50; font-size: 18px;")
-            count_txt = f"{len(installed)} model(s) installed" if installed else "no models downloaded yet"
-            self._ollama_status_lbl.setText(f"Connected ({loc}) — {count_txt}")
-            # Add any additional installed Ollama models to combo
-            known = {self._model_combo.itemData(i) for i in range(self._model_combo.count())}
-            for name in installed:
-                if name and name not in known:
-                    self._model_combo.addItem(f"{name}  (Installed)", name)
+    def _refresh_llm_status(self) -> None:
+        if not self._llm:
+            self._llm_dot.setStyleSheet("color: #FF9800; font-size: 18px;")
+            self._llm_status_lbl.setText("LLM manager uninitialized — deterministic & semantic AI active")
+            return
+        runtime_ok = self._llm.is_runtime_installed()
+        installed = self._llm.get_installed_models()
+        loc = self._llm.get_model_run_location()
+        if runtime_ok and installed:
+            self._llm_dot.setStyleSheet("color: #4CAF50; font-size: 18px;")
+            names = ", ".join(m.get("name", "") for m in installed[:2])
+            extra = f" (+{len(installed) - 2})" if len(installed) > 2 else ""
+            self._llm_status_lbl.setText(f"Ready ({loc}) — {len(installed)} GGUF(s): {names}{extra}")
+        elif runtime_ok:
+            self._llm_dot.setStyleSheet("color: #FF9800; font-size: 18px;")
+            self._llm_status_lbl.setText(f"llama.cpp runtime ready ({loc}) — no .gguf model downloaded yet")
         else:
-            self._ollama_dot.setStyleSheet("color: #e94560; font-size: 18px;")
-            self._ollama_status_lbl.setText("Offline / not running — deterministic planner active")
+            self._llm_dot.setStyleSheet("color: #e94560; font-size: 18px;")
+            self._llm_status_lbl.setText("llama-cpp-python unavailable — deterministic & semantic planner active")
+
+        known = {self._model_combo.itemData(i) for i in range(self._model_combo.count())}
+        for m in installed:
+            m_name = m.get("name", "")
+            if m_name and m_name not in known:
+                self._model_combo.addItem(f"{m_name}  (Local GGUF)", m_name)
+                known.add(m_name)
+        self._update_model_size_label(self._model_combo.currentIndex())
+
+    def _on_unload_llm(self) -> None:
+        if self._llm:
+            self._llm.unload()
+            self._refresh_llm_status()
+            self._bench_lbl.setText("Model unloaded from memory.")
+
+    def _on_import_gguf(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(self, "Import Local GGUF Model", "", "GGUF Models (*.gguf)")
+        if not file_path:
+            return
+        from engine.llm_manager import verify_gguf_file
+        from utils.app_paths import get_llm_dir
+
+        src = Path(file_path)
+        ok, reason = verify_gguf_file(src)
+        if not ok:
+            QMessageBox.warning(self, "Invalid GGUF File", f"Selected file cannot be loaded:\n{reason}")
+            return
+        dest_dir = Path(self._llm.models_dir) if self._llm else get_llm_dir()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / src.name
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        self._refresh_llm_status()
+        idx = self._model_combo.findData(src.name)
+        if idx >= 0:
+            self._model_combo.setCurrentIndex(idx)
+        QMessageBox.information(self, "GGUF Imported", f"Registered {src.name} for offline inference.")
 
     def _on_benchmark(self) -> None:
-        if not self._llm or not self._llm.check_ollama_running():
-            QMessageBox.warning(self, "Ollama Not Running", "Start Ollama (`ollama serve`) to benchmark a model.")
+        if not self._llm or not self._llm.is_runtime_installed():
+            QMessageBox.warning(self, "Embedded LLM Unavailable", "llama-cpp-python runtime is unavailable.")
             return
         model_id = self._model_combo.currentData()
         if model_id == "auto":
             model_id = self._llm.get_recommended_model()
         if not self._llm.is_model_downloaded(model_id):
-            QMessageBox.information(self, "Model Not Downloaded", f"Download {model_id} first before benchmarking.")
+            QMessageBox.information(
+                self,
+                "Model Not Found",
+                f"Download or import {model_id} (GGUF) first before benchmarking.",
+            )
             return
 
         self._bench_btn.setEnabled(False)
@@ -759,31 +906,33 @@ class SettingsDialog(QDialog):
                 f"Startup: {res['startup_ms']} ms | Device: {res['run_location']}"
             )
         else:
-            self._bench_lbl.setText("Benchmark failed — ensure model is downloaded and Ollama is responsive.")
+            err = res.get("error", "model failed to load")
+            self._bench_lbl.setText(f"Benchmark failed — {err}")
 
     def _update_model_size_label(self, idx: int) -> None:
         m_id = self._model_combo.itemData(idx)
         if not m_id or m_id == "auto":
-            rec = self._llm.get_recommended_model() if self._llm else "qwen3.5:0.8b"
-            est = self._llm.get_model_size_estimate(rec) if self._llm else "~550 MB"
-            self._model_size_lbl.setText(f"Auto selects {rec} ({est})")
+            rec = self._llm.get_recommended_model() if self._llm else "qwen3-1.7b-q4"
+            est = self._llm.get_model_size_estimate(rec) if self._llm else "~1.03 GB"
+            dl = self._llm.is_model_downloaded(rec) if self._llm else False
+            suffix = "✓ Installed" if dl else "Not downloaded"
+            self._model_size_lbl.setText(f"Auto selects {rec} ({est}) — {suffix}")
             self._download_btn.setEnabled(False)
             return
 
         est = self._llm.get_model_size_estimate(m_id) if self._llm else "Unknown"
         downloaded = self._llm.is_model_downloaded(m_id) if self._llm else False
         if downloaded:
-            self._model_size_lbl.setText(f"{m_id} ({est}) — ✓ Downloaded")
+            self._model_size_lbl.setText(f"{m_id} ({est}) — ✓ Installed offline")
             self._download_btn.setText("✓ Installed")
             self._download_btn.setEnabled(False)
         else:
-            self._model_size_lbl.setText(f"Download size: {est} (requires internet once)")
-            self._download_btn.setText("⬇  Download Model")
+            self._model_size_lbl.setText(f"Download size: {est} (one-time HuggingFace GGUF download)")
+            self._download_btn.setText("⬇  Download GGUF")
             self._download_btn.setEnabled(True)
 
     def _on_download_model(self) -> None:
-        if not self._llm or not self._llm.check_ollama_running():
-            QMessageBox.warning(self, "Ollama Not Running", "Start Ollama first (`ollama serve`), then try downloading.")
+        if not self._llm:
             return
         m_id = self._model_combo.currentData()
         if not m_id or m_id == "auto":
@@ -791,9 +940,9 @@ class SettingsDialog(QDialog):
         est = self._llm.get_model_size_estimate(m_id)
         reply = QMessageBox.question(
             self,
-            "Confirm Model Download",
-            f"Download {m_id} (approx. {est}) via Ollama?\n\n"
-            "Internet is only needed for this one-time download.",
+            "Confirm Embedded GGUF Download",
+            f"Download {m_id} (approx. {est}) into Stickman Studio's local GGUF folder?\n\n"
+            "Internet is only required for this one-time download.",
         )
         if reply != QMessageBox.Yes:
             return
@@ -817,12 +966,15 @@ class SettingsDialog(QDialog):
 
     def _on_pull_finished(self, ok: bool, model_name: str) -> None:
         self._pull_bar.hide()
-        self._test_ollama()
-        self._update_model_size_label(self._model_combo.currentIndex())
+        self._refresh_llm_status()
         if ok:
-            QMessageBox.information(self, "Model Ready", f"{model_name} downloaded and ready offline.")
+            QMessageBox.information(self, "Model Ready", f"{model_name} downloaded, verified, and ready offline.")
         else:
-            QMessageBox.warning(self, "Download Failed", f"Failed to download {model_name}.")
+            err = str(getattr(self._llm, "last_pull_error", "") or "").strip() if self._llm else ""
+            msg = f"Failed to download {model_name}."
+            if err:
+                msg += f"\n\nDetails: {err}"
+            QMessageBox.warning(self, "Download Failed", msg)
 
     def _browse_output_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select Output Directory")
@@ -885,7 +1037,9 @@ class SettingsDialog(QDialog):
         for attr in ("_pull_thread", "_bench_thread", "_kokoro_thread", "_brain_thread"):
             th = getattr(self, attr, None)
             if th is not None and th.isRunning():
-                th.wait(1500)
+                if hasattr(th, "cancel"):
+                    th.cancel()
+                th.wait(2500)
 
     # ------------------------------------------------------------------
     # Public API
@@ -902,6 +1056,10 @@ class SettingsDialog(QDialog):
 
         self._ctx_slider.setValue(int(s.get("llm_context_window", 2048)))
         self._temp_slider.setValue(max(1, min(10, int(round(float(s.get("llm_temperature", 0.7)) * 10)))))
+        gpu_val = int(s.get("llm_gpu_layers", -1))
+        g_idx = self._gpu_layers_combo.findData(gpu_val)
+        if g_idx >= 0:
+            self._gpu_layers_combo.setCurrentIndex(g_idx)
 
         self._output_dir_edit.setText(s.get("output_dir", ""))
         self._res_combo.setCurrentIndex(1 if "720" in str(s.get("default_resolution", "1080p")) else 0)
@@ -918,6 +1076,15 @@ class SettingsDialog(QDialog):
         self._tts_speed_slider.setValue(max(5, min(20, int(round(float(s.get("default_speed", 1.0)) * 10)))))
         self._tts_pitch_slider.setValue(max(-5, min(5, int(s.get("default_pitch", 0)))))
 
+        self._repair.setChecked(bool(s.get("auto_repair", True)))
+        self._memory.setChecked(bool(s.get("scene_memory", False)))
+        self._global_memory.setChecked(bool(s.get("global_memory", False)))
+        self._profile.setCurrentIndex(max(0, self._profile.findData(s.get("resource_profile", "balanced"))))
+        self._seed.setValue(int(s.get("generation_seed", 17)))
+        self._diversity.setValue(round(100 * float(s.get("visual_diversity", .75))))
+        self._creativity.setValue(round(100 * float(s.get("creativity_level", .65))))
+        self._anim_intensity.setValue(round(100 * float(s.get("animation_intensity", 1.0))))
+        self._complexity.setCurrentIndex(max(0, self._complexity.findData(s.get("visual_complexity", "balanced"))))
         self._ram_slider.setValue(int(s.get("max_render_ram_gb", 3)))
         self._batch_slider.setValue(int(s.get("frame_batch_size", 48)))
         self._unload_llm_check.setChecked(bool(s.get("unload_llm_after_planning", True)))
@@ -947,6 +1114,7 @@ class SettingsDialog(QDialog):
             "llm_model": self._model_combo.currentData() or "auto",
             "llm_context_window": self._ctx_slider.value(),
             "llm_temperature": round(self._temp_slider.value() / 10.0, 2),
+            "llm_gpu_layers": int(self._gpu_layers_combo.currentData()),
             "output_dir": self._output_dir_edit.text().strip(),
             "default_resolution": res_labels[self._res_combo.currentIndex()],
             "default_fps": fps_values[self._fps_combo.currentIndex()],
@@ -957,6 +1125,15 @@ class SettingsDialog(QDialog):
             "default_voice": self._default_voice_combo.currentData() or "",
             "default_speed": round(self._tts_speed_slider.value() / 10.0, 2),
             "default_pitch": self._tts_pitch_slider.value(),
+            "auto_repair": self._repair.isChecked(),
+            "scene_memory": self._memory.isChecked(),
+            "global_memory": self._memory.isChecked() and self._global_memory.isChecked(),
+            "resource_profile": self._profile.currentData(),
+            "generation_seed": self._seed.value(),
+            "visual_diversity": self._diversity.value() / 100.,
+            "creativity_level": self._creativity.value() / 100.,
+            "animation_intensity": self._anim_intensity.value() / 100.,
+            "visual_complexity": self._complexity.currentData(),
             "max_render_ram_gb": self._ram_slider.value(),
             "frame_batch_size": self._batch_slider.value(),
             "unload_llm_after_planning": self._unload_llm_check.isChecked(),

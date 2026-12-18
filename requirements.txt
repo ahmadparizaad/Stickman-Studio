@@ -1,6 +1,7 @@
 # Stickman Studio — Python Dependencies
 # Install with: pip install -r requirements.txt
 # See setup_windows.bat for complete one-click setup including FFmpeg & AI models
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 
 # ── Core UI ──────────────────────────────────────────────────────────────────
 PySide6>=6.6.0,<7.0.0             # Desktop GUI (Qt 6)
@@ -9,13 +10,19 @@ PySide6>=6.6.0,<7.0.0             # Desktop GUI (Qt 6)
 Pillow>=10.3.0,<13.0.0            # Image rendering for animation frames
 
 # ── HTTP Client ──────────────────────────────────────────────────────────────
-requests>=2.32.2,<3.0.0           # Local LLM / REST API calls
+requests>=2.32.2,<3.0.0           # Safe HTTPS downloads & release update checks
 
 # ── Numerical Computing & Signal Processing ──────────────────────────────────
 numpy>=1.26.0,<3.0.0              # Audio synthesis, procedural kinematics, DSP
 
 # ── Progress Reporting ───────────────────────────────────────────────────────
 tqdm>=4.65.0,<5.0.0               # CLI progress reporting
+
+# ── Embedded Offline LLM & Schema Validation ─────────────────────────────────
+llama-cpp-python>=0.3.36,<0.4.0   # In-process embedded llama.cpp GGUF inference (zero Ollama)
+defusedxml>=0.7.1,<1.0.0          # Safe XML/SVG sanitization for dynamic procedural objects
+jsonschema>=4.23.0,<5.0.0         # Declarative scene graph & Copilot operation schema validation
+pydantic>=2.10.0,<3.0.0           # Structured validation support
 
 # ── Audio Processing & Neural AI Inference ───────────────────────────────────
 soundfile>=0.12.1,<1.0.0          # High-fidelity audio read/write (WAV generation)
@@ -29,4 +36,5 @@ piper-tts>=1.2.0,<2.0.0           # Piper offline neural voice fallback engine
 #   - FFmpeg & FFprobe (in ./ffmpeg or system PATH)
 #   - Kokoro-82M neural voice weights (kokoro-v1.0.int8.onnx & voices-v1.0.bin)
 #   - In-Process Neural Semantic Brain weights (model_quantized.onnx & tokenizer.json)
+#   - Optional GGUF LLM weights imported/downloaded via Settings -> Embedded GGUF Model Manager
 # See README.md for full installation details.

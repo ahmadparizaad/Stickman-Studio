@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Tag = "v2.7.0",
+    [string]$Tag = "v3.0.0",
     [switch]$DryRun
 )
 

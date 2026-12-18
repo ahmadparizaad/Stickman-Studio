@@ -383,7 +383,7 @@ class ScriptWorkerThread(QThread):
 
 
 class _StatusCheckWorker(QThread):
-    """Polls system RAM/VRAM and Ollama availability off the UI thread."""
+    """Polls system RAM/VRAM and embedded GGUF LLM availability off the UI thread."""
 
     status_ready = Signal(str)
 
@@ -399,12 +399,12 @@ class _StatusCheckWorker(QThread):
             total_ram_gb = sys_info["total_ram_mb"] / 1024.0
             free_vram_mb = sys_info["free_vram_mb"]
 
-            if self._llm.check_ollama_running():
+            if self._llm.is_available():
                 model = self._llm.default_model or self._llm.get_recommended_model()
                 loc = self._llm.get_model_run_location()
-                ai_status = f"🟢 Ollama  {model} ({loc})"
+                ai_status = f"🟢 Embedded LLM  {model} ({loc})"
             else:
-                ai_status = "🟢 In-Process AI Director (Native Offline)"
+                ai_status = "🟢 In-Process AI Director (No GGUF Loaded)"
 
             gpu_name = sys_info.get("gpu_name") or "NVIDIA GeForce GTX 1650"
             gpu_str = f"🟢 GPU: {gpu_name} (NVENC HW Active)" if sys_info.get("nvenc_ready", True) else "CPU Encoding"
@@ -432,8 +432,10 @@ class MainWindow(QMainWindow):
         tts_manager,
         pipeline,
         parent: Optional[QWidget] = None,
+        allow_startup_prompts: bool = True,
     ) -> None:
         super().__init__(parent)
+        self._allow_startup_prompts = bool(allow_startup_prompts)
         self.config = config_manager
         self.llm = llm_manager
         self.tts = tts_manager
@@ -450,12 +452,16 @@ class MainWindow(QMainWindow):
         self._highlight_color: str = str(self.config.get("caption_highlight_color", ""))
         self._last_params: Optional[dict] = None
         self._last_output_path: str = ""
+        self._edited_scenes: list[dict[str, Any]] = []
+        self._scenes_source_fingerprint: tuple[str, str] = ("", "")
+        self._current_project_path: Optional[Path] = None
+        self._recoverable_session: Optional[dict[str, Any]] = None
         self._projects_dir = Path(self.config.get_projects_dir())
         self._projects_dir.mkdir(parents=True, exist_ok=True)
         self._cis_mode_active: bool = False
 
         self.setWindowTitle("Stickman Studio • Created by Atharv Hatwar")
-        self.setMinimumSize(1100, 780)
+        self.setMinimumSize(780, 620)
         self.setStyleSheet(PREMIUM_STYLESHEET)
 
         # Debounce script length recalculations so fast typing never stutters
@@ -469,18 +475,32 @@ class MainWindow(QMainWindow):
         self._setup_shortcuts()
         self._populate_voices()
         self._load_settings()
+        if hasattr(self.tts, "set_pronunciation_map"):
+            self.tts.set_pronunciation_map(self.config.get("pronunciation_glossary", {}))
         self._refresh_recent_projects()
 
         # Defer network/system status check cleanly to background thread right after show
         self._status_bar.showMessage("🟢 Stickman Studio Ready • Checking local AI engines…")
-        QTimer.singleShot(80, self._check_ollama_status)
+        self._startup_status = QTimer(self)
+        self._startup_status.setSingleShot(True)
+        self._startup_status.timeout.connect(self._check_ai_status)
+        self._startup_status.start(80)
+        self._startup_update = QTimer(self)
+        self._startup_update.setSingleShot(True)
+        self._startup_update.timeout.connect(self._maybe_check_updates_weekly)
         if bool(self.config.get("check_updates_on_startup", False)):
-            QTimer.singleShot(2500, self._maybe_check_updates_weekly)
+            self._startup_update.start(2500)
 
         # Refresh status periodically without blocking UI (TTL-cached GPU probe inside system_info)
         self._status_timer = QTimer(self)
-        self._status_timer.timeout.connect(self._check_ollama_status)
+        self._status_timer.timeout.connect(self._check_ai_status)
         self._status_timer.start(60000)
+
+        # Periodic atomic project autosave & crash recovery initialization
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.timeout.connect(self._autosave_session)
+        self._autosave_timer.start(45000)
+        self._check_crash_recovery_startup()
 
         app = QApplication.instance()
         if app is not None:
@@ -489,6 +509,7 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self) -> None:
         """Register accessible keyboard shortcuts for core studio actions."""
         QShortcut(QKeySequence("Ctrl+Return"), self).activated.connect(lambda: self._on_generate_clicked(preview_mode=False))
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self.save_current_project)
         QShortcut(QKeySequence("Ctrl+Shift+S"), self).activated.connect(self._open_storyboard_editor)
         QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(lambda: self._batch_panel.add_current_project())
         QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(self.show_settings)
@@ -525,8 +546,9 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(14, 10, 14, 8)
         root.setSpacing(10)
 
-        # ---- Top Header Bar ----
+        # ---- Top Header Bar (Responsive 2-tier layout so tools never clip off-screen) ----
         header_row = QHBoxLayout()
+        header_row.setSpacing(8)
         title_lbl = QLabel("🎬  Stickman Studio")
         title_lbl.setObjectName("header")
         header_row.addWidget(title_lbl)
@@ -534,47 +556,68 @@ class MainWindow(QMainWindow):
         creator_badge = QLabel("Created by Atharv Hatwar")
         creator_badge.setStyleSheet(
             "background: #1C2333; color: #A78BFA; border: 1px solid #7C3AED; "
-            "border-radius: 12px; padding: 4px 12px; font-size: 11px; font-weight: bold;"
+            "border-radius: 12px; padding: 3px 10px; font-size: 11px; font-weight: bold;"
         )
         header_row.addWidget(creator_badge)
 
-        badge = QLabel("100% Local  •  No Cloud  •  Free")
+        badge = QLabel("100% Local • No Cloud")
         badge.setStyleSheet(
             "background: #161B22; color: #06B6D4; border: 1px solid #30363D; "
-            "border-radius: 12px; padding: 4px 14px; font-size: 11px;"
+            "border-radius: 12px; padding: 3px 10px; font-size: 11px;"
         )
         header_row.addWidget(badge)
         header_row.addStretch()
+        root.addLayout(header_row)
 
-        header_row.addWidget(QLabel("Recent:"))
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(6)
+        tools_row.addWidget(QLabel("Recent:"))
         self._recent_combo = QComboBox()
-        self._recent_combo.setMinimumWidth(200)
+        self._recent_combo.setMinimumWidth(140)
+        self._recent_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._recent_combo.setMinimumContentsLength(10)
         self._recent_combo.addItem("— Select recent project —", "")
-        header_row.addWidget(self._recent_combo)
+        tools_row.addWidget(self._recent_combo, stretch=1)
 
-        self._brand_btn = QPushButton("🎨  Brand Kit")
+        self._save_proj_btn = QPushButton("💾 Save")
+        self._save_proj_btn.setToolTip("Save current script & storyboard project atomically (Ctrl+S)")
+        self._save_proj_btn.clicked.connect(self.save_current_project)
+        tools_row.addWidget(self._save_proj_btn)
+
+        self._brand_btn = QPushButton("🎨 Brand Kit")
         self._brand_btn.setToolTip("Configure creator watermark handle and custom brand palette")
         self._brand_btn.clicked.connect(self._open_brand_kit)
-        header_row.addWidget(self._brand_btn)
+        tools_row.addWidget(self._brand_btn)
 
-        self._settings_btn = QPushButton("⚙️  Settings")
-        header_row.addWidget(self._settings_btn)
+        self._tools_btn = QPushButton("🧰 Tools")
+        self._tools_btn.setToolTip("Creator Tools: thumbnail compositor, short highlights, hooks, retention estimate, transparent/PNG export & pronunciation")
+        self._tools_btn.clicked.connect(self._open_creator_tools)
+        tools_row.addWidget(self._tools_btn)
 
-        self._maint_btn = QPushButton("🛠  Repair / Update")
+        self._settings_btn = QPushButton("⚙️ Settings")
+        tools_row.addWidget(self._settings_btn)
+
+        self._maint_btn = QPushButton("🛠 Repair")
         self._maint_btn.setToolTip("System diagnostics, dependency repair, and software updates")
         self._maint_btn.clicked.connect(self._show_maintenance_menu)
-        header_row.addWidget(self._maint_btn)
+        tools_row.addWidget(self._maint_btn)
 
-        self._about_btn = QPushButton("ℹ️  About")
+        self._about_btn = QPushButton("ℹ️ About")
         self._about_btn.setStyleSheet(
             "QPushButton { background: #1C2333; color: #A78BFA; border: 1px solid #7C3AED; "
-            "border-radius: 6px; padding: 6px 12px; font-weight: bold; } "
+            "border-radius: 6px; padding: 5px 8px; font-size: 11px; font-weight: bold; } "
             "QPushButton:hover { background: #7C3AED; color: white; }"
         )
         self._about_btn.clicked.connect(self._show_about_dialog)
-        header_row.addWidget(self._about_btn)
-
-        root.addLayout(header_row)
+        tools_row.addWidget(self._about_btn)
+        _tb_qss = (
+            "QPushButton { background: #182235; color: #CBD5E1; border: 1px solid #24334C; "
+            "border-radius: 6px; padding: 5px 8px; font-size: 11px; } "
+            "QPushButton:hover { background: #202D45; border-color: #38BDF8; color: #F8FAFC; }"
+        )
+        for _tb in (self._save_proj_btn, self._brand_btn, self._tools_btn, self._settings_btn, self._maint_btn):
+            _tb.setStyleSheet(_tb_qss)
+        root.addLayout(tools_row)
 
         # Thin separator
         sep = QFrame()
@@ -585,24 +628,27 @@ class MainWindow(QMainWindow):
         # ---- Main Split Body ----
         splitter = QSplitter(Qt.Horizontal)
         splitter.setHandleWidth(5)
+        splitter.setChildrenCollapsible(False)
 
         # Left Panel (Scrollable Creation Controls + Sticky Action Footer)
         left_panel = QWidget()
-        left_panel.setMinimumWidth(380)
-        left_panel.setMaximumWidth(470)
+        left_panel.setMinimumWidth(385)
+        left_panel.setMaximumWidth(500)
         lp_v = QVBoxLayout(left_panel)
         lp_v.setContentsMargins(0, 0, 0, 0)
         lp_v.setSpacing(8)
 
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
 
         left_card = QFrame()
         left_card.setObjectName("card")
+        left_card.setStyleSheet("QFrame#card { padding: 6px; }")
+        left_card.setMinimumWidth(0)
         lv = QVBoxLayout(left_card)
-        lv.setSpacing(10)
-        lv.setContentsMargins(14, 14, 14, 14)
+        lv.setSpacing(8)
+        lv.setContentsMargins(6, 8, 6, 8)
 
         # ---- Generation Mode Switcher ----
         mode_frame = QFrame()
@@ -611,14 +657,16 @@ class MainWindow(QMainWindow):
         mode_hbox.setContentsMargins(6, 4, 6, 4)
         mode_hbox.setSpacing(8)
 
-        self._mode_moving_btn = QPushButton("🎬 Moving Stickman")
+        self._mode_moving_btn = QPushButton("🎬 Moving")
         self._mode_moving_btn.setObjectName("modeBtn")
+        self._mode_moving_btn.setToolTip("Moving Stickman generation engine")
         self._mode_moving_btn.setCheckable(True)
         self._mode_moving_btn.setChecked(True)
         self._mode_moving_btn.setProperty("data-cis", "false")
 
-        self._mode_cis_btn = QPushButton("✦ Cinematic Illustrated")
+        self._mode_cis_btn = QPushButton("✦ Illustrated (CIS)")
         self._mode_cis_btn.setObjectName("modeBtn")
+        self._mode_cis_btn.setToolTip("Cinematic Illustrated Stickman mode")
         self._mode_cis_btn.setCheckable(True)
         self._mode_cis_btn.setProperty("data-cis", "true")
 
@@ -645,9 +693,9 @@ class MainWindow(QMainWindow):
         # 2. Script
         lv.addWidget(self._make_section_header("📝 Step 2: Narration Script", color="#A78BFA"))
 
-        # Script mode selector & action buttons
+        # Script mode selector & action buttons (split cleanly across 2 rows so narrow panels never clip)
         _mode_row = QHBoxLayout()
-        _mode_row.setSpacing(10)
+        _mode_row.setSpacing(8)
         self._mode_as_is = QRadioButton("Use my script")
         self._mode_improve = QRadioButton("Improve")
         self._mode_auto = QRadioButton("Auto-generate")
@@ -665,14 +713,17 @@ class MainWindow(QMainWindow):
         _mode_row.addWidget(self._mode_improve)
         _mode_row.addWidget(self._mode_auto)
         _mode_row.addStretch()
+        lv.addLayout(_mode_row)
 
+        _script_btns_row = QHBoxLayout()
+        _script_btns_row.setSpacing(8)
         self._btn_gen_script = QPushButton("✨ Auto-Generate")
         self._btn_gen_script.setObjectName("secondary")
         self._btn_gen_script.setToolTip("Generate a fresh unique script for this topic right now")
         self._btn_gen_script.setFixedHeight(28)
         self._btn_gen_script.setStyleSheet(
             "QPushButton { background: #1E1B4B; border: 1px solid #7C3AED; color: #DDD6FE; "
-            "border-radius: 6px; padding: 4px 12px; font-size: 11px; font-weight: 600; }"
+            "border-radius: 6px; padding: 4px 6px; font-size: 11px; font-weight: 600; }"
             "QPushButton:hover { background: #2E1065; color: #FFFFFF; border-color: #A78BFA; }"
             "QPushButton:disabled { background: #0E131F; border-color: #243044; color: #475569; }"
         )
@@ -684,20 +735,21 @@ class MainWindow(QMainWindow):
         self._btn_improve_script.setFixedHeight(28)
         self._btn_improve_script.setStyleSheet(
             "QPushButton { background: #082F49; border: 1px solid #0284C7; color: #BAE6FD; "
-            "border-radius: 6px; padding: 4px 12px; font-size: 11px; font-weight: 600; }"
+            "border-radius: 6px; padding: 4px 6px; font-size: 11px; font-weight: 600; }"
             "QPushButton:hover { background: #0C4A6E; color: #FFFFFF; border-color: #38BDF8; }"
             "QPushButton:disabled { background: #0E131F; border-color: #243044; color: #475569; }"
         )
         self._btn_improve_script.clicked.connect(self._on_improve_script_clicked)
 
-        _mode_row.addWidget(self._btn_gen_script)
-        _mode_row.addWidget(self._btn_improve_script)
-        lv.addLayout(_mode_row)
+        _script_btns_row.addWidget(self._btn_gen_script, stretch=1)
+        _script_btns_row.addWidget(self._btn_improve_script, stretch=1)
+        lv.addLayout(_script_btns_row)
 
         self._mode_auto.clicked.connect(self._on_generate_script_clicked)
         self._mode_improve.clicked.connect(self._on_improve_script_clicked)
 
         self._script_edit = DualVoiceScriptEditor(name1="Alex", name2="Maya")
+        self._script_edit.setMinimumWidth(0)
         self._script_edit.setMinimumHeight(170)
         self._script_edit.setPlaceholderText(
             "Paste or write your video narration script here…"
@@ -783,6 +835,9 @@ class MainWindow(QMainWindow):
         self._bg_engine_combo = QComboBox()
         self._bg_engine_combo.addItem("🎨 Procedural Vector AI (Instant • 0% CPU)", "procedural")
         self._bg_engine_combo.addItem("✨ LCM DreamShaper AI (Cinematic Diffusion)", "lcm")
+        for _cb in (self._duration_combo, self._format_combo, self._res_combo, self._fps_combo, self._bg_engine_combo):
+            _cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            _cb.setMinimumContentsLength(5)
         dur_grid.addWidget(self._bg_engine_combo, 3, 1, 1, 2)
         lv.addLayout(dur_grid)
 
@@ -800,18 +855,27 @@ class MainWindow(QMainWindow):
 
         row_tools = QHBoxLayout()
         row_tools.setSpacing(6)
+        _foot_sec_qss = (
+            "QPushButton { background: #0E1A2B; border: 1px solid #0284C7; color: #38BDF8; "
+            "font-weight: 600; font-size: 12px; padding: 8px 6px; border-radius: 9px; }"
+            "QPushButton:hover { background: #12253E; border-color: #38BDF8; color: #FFFFFF; }"
+            "QPushButton:disabled { background: #101622; color: #475569; border-color: #1A2434; }"
+        )
         self._preview_render_btn = QPushButton("⚡ Fast Preview")
         self._preview_render_btn.setObjectName("secondary")
+        self._preview_render_btn.setStyleSheet(_foot_sec_qss)
         self._preview_render_btn.setToolTip("Render fast low-res preview MP4")
         row_tools.addWidget(self._preview_render_btn, stretch=1)
 
         self._storyboard_btn = QPushButton("🎞 Storyboard")
         self._storyboard_btn.setObjectName("secondary")
+        self._storyboard_btn.setStyleSheet(_foot_sec_qss)
         self._storyboard_btn.setToolTip("Inspect and edit scenes before encoding (Ctrl+Shift+S)")
         self._storyboard_btn.clicked.connect(self._open_storyboard_editor)
         row_tools.addWidget(self._storyboard_btn, stretch=1)
 
         self._queue_btn = QPushButton("➕ Queue")
+        self._queue_btn.setStyleSheet("QPushButton { padding: 8px 8px; font-size: 12px; }")
         self._queue_btn.setToolTip("Add current project to Batch Queue (Ctrl+B)")
         self._queue_btn.clicked.connect(lambda: (self._batch_panel.add_current_project(), self._tabs.setCurrentIndex(4)))
         row_tools.addWidget(self._queue_btn)
@@ -913,7 +977,9 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._batch_panel, "📦  Batch Queue")
 
         splitter.addWidget(self._tabs)
-        splitter.setSizes([400, 800])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([380, 620])
         root.addWidget(splitter, stretch=1)
 
         # Status Bar
@@ -1121,7 +1187,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self._generate_btn.setText("🎬  Generate Video")
-            self._check_ollama_status()
+            self._check_ai_status()
 
     def _on_bg_engine_changed(self) -> None:
         bg_val = self._bg_engine_combo.currentData() or "procedural"
@@ -1491,6 +1557,11 @@ class MainWindow(QMainWindow):
             "caption_position": self._cap_pos_combo.currentData() or "auto",
             "caption_highlight_color": self._highlight_color,
             "llm_temperature": float(self.config.get("llm_temperature", 0.7)),
+            **{k: self.config.get(k, default) for k, default in (
+                ("auto_repair", True), ("scene_memory", False), ("global_memory", False),
+                ("resource_profile", "balanced"), ("generation_seed", 17), ("visual_diversity", .75),
+                ("creativity_level", .65), ("animation_intensity", 1.0), ("visual_complexity", "balanced"))},
+            "pronunciation_glossary": self.config.get("pronunciation_glossary", {}),
             "max_render_ram_gb": int(self.config.get("max_render_ram_gb", 3)),
             "frame_batch_size": int(self.config.get("frame_batch_size", 48)),
             "enable_editor_badge": bool(self.config.get("enable_editor_badge", False)),
@@ -1555,6 +1626,31 @@ class MainWindow(QMainWindow):
         else:
             self._start_generation(params)
 
+    def _open_creator_tools(self) -> None:
+        from ui.creator_tools_dialog import CreatorToolsDialog
+        if hasattr(self.tts, "set_pronunciation_map"):
+            self.tts.set_pronunciation_map(self.config.get("pronunciation_glossary", {}))
+        dlg = CreatorToolsDialog(
+            topic=self._topic_edit.text().strip(),
+            script=self._script_edit.toPlainText().strip(),
+            scenes=self._edited_scenes,
+            style_id=self._style_selector.get_selected_style(),
+            style_variant=self._style_selector.get_selected_variant() or None,
+            brand_handle=str(self.config.get("brand_handle", "")),
+            output_dir=self.config.get_output_dir(),
+            pronunciation_map=self.config.get("pronunciation_glossary", {}),
+            parent=self,
+        )
+        if dlg.exec():
+            new_pron = dlg.get_pronunciation_map()
+            self.config.set("pronunciation_glossary", new_pron, save=True)
+            if hasattr(self.tts, "set_pronunciation_map"):
+                self.tts.set_pronunciation_map(new_pron)
+            short_sc = dlg.get_extracted_short_scenes()
+            if short_sc:
+                self._edited_scenes = short_sc
+                self._status_bar.showMessage(f"✂ Loaded {len(short_sc)} extracted highlight scenes.")
+
     def _open_brand_kit(self) -> None:
         dlg = BrandKitDialog(self.config.get_all(), self)
         if dlg.exec():
@@ -1563,11 +1659,32 @@ class MainWindow(QMainWindow):
             self._status_bar.showMessage(f"🎨 Brand Kit updated ({handle or 'No watermark handle'})")
 
     def _open_storyboard_editor(self) -> None:
+        if self._gen_thread is not None and self._gen_thread.isRunning():
+            QMessageBox.information(self, "Generation In Progress", "Wait for video generation to finish before editing Storyboard.")
+            return
         valid, err = self._validate_inputs()
         if not valid:
             QMessageBox.warning(self, "Missing Input", err)
             return
         params = self._collect_params(preview_mode=False)
+        cur_fp = (params.get("topic", ""), params.get("script", ""))
+        if self._edited_scenes and self._scenes_source_fingerprint != ("", "") and self._scenes_source_fingerprint != cur_fp:
+            # Discard stale scenes belonging to an older script/project
+            self._edited_scenes = []
+            self._last_output_path = ""
+
+        has_rendered_video = bool(self._last_output_path and os.path.isfile(self._last_output_path))
+        if not has_rendered_video and not self._edited_scenes and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            ans = QMessageBox.question(
+                self,
+                "No Video Generated Yet",
+                "No video has been generated yet for this script.\n\n"
+                "Generate editable pre-render draft scenes from your script first?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                return
+
         self._storyboard_btn.setEnabled(False)
         self._status_bar.showMessage("🎞 Generating interactive storyboard preview…")
 
@@ -1598,6 +1715,8 @@ class MainWindow(QMainWindow):
                         cis_p = CISStoryboardPlanner(llm_manager=self._planner.llm)
                         scenes_out = cis_p.plan(
                             script=script_txt,
+                            name1=(self._p.get("speaker1") or {}).get("name", "Alex"),
+                            name2=(self._p.get("speaker2") or {}).get("name", "Maya"),
                             topic=self._p["topic"],
                             accent_color=None if self._c_cfg.get("cis_accent_color") == "auto" else self._c_cfg.get("cis_accent_color"),
                             scene_density=str(self._c_cfg.get("cis_scene_density", "balanced")),
@@ -1606,6 +1725,8 @@ class MainWindow(QMainWindow):
                     else:
                         scenes_out = self._planner.plan_scenes(
                             script=script_txt,
+                            name1=(self._p.get("speaker1") or {}).get("name", "Alex"),
+                            name2=(self._p.get("speaker2") or {}).get("name", "Maya"),
                             topic=self._p["topic"],
                             duration=self._p["duration"],
                             style=self._p["style"],
@@ -1627,15 +1748,40 @@ class MainWindow(QMainWindow):
         if not scenes:
             QMessageBox.warning(self, "Storyboard Failed", "Could not generate storyboard scenes.")
             return
+        if self._edited_scenes and self._scenes_source_fingerprint in (("", ""), (params.get("topic", ""), params.get("script", ""))):
+            scenes = [dict(s) for s in self._edited_scenes]
+
+        def _regen_single(idx: int, sc: dict) -> dict:
+            from engine.procedural_scene_engine import ProceduralSceneEngine
+            eng = ProceduralSceneEngine()
+            narr = str(sc.get("narration", "") or params.get("topic", ""))
+            fresh = eng.generate_scene_for_narration(narr, idx + int(sc.get("variant_seed", 42) or 42), len(scenes), topic=params.get("topic", ""))
+            fresh["duration"] = sc.get("duration", fresh.get("duration", 3.0))
+            fresh["scene_id"] = idx + 1
+            return fresh
+
+        has_rendered_video = bool(self._last_output_path and os.path.isfile(self._last_output_path))
         dlg = StoryboardDialog(
             scenes=scenes,
             style_id=params.get("style", "s1_rsa_whiteboard"),
             style_variant=params.get("style_variant") or None,
+            cis_mode=self._cis_mode_active,
+            projects_dir=self._projects_dir,
+            regenerate_fn=_regen_single,
+            llm_manager=self.llm,
+            video_format=str(params.get("format", "1:1")),
+            has_rendered_video=has_rendered_video,
             parent=self,
         )
         if dlg.exec():
             edited = dlg.get_edited_scenes()
-            self._launch_generation(preview_mode=False, preplanned_scenes=edited)
+            self._edited_scenes = edited
+            self._scenes_source_fingerprint = (params.get("topic", ""), params.get("script", ""))
+            self._autosave_session()
+            if getattr(dlg, "wants_render", True):
+                self._launch_generation(preview_mode=False, preplanned_scenes=edited)
+            else:
+                self._status_bar.showMessage(f"💾 Kept {len(edited)} edited storyboard scene(s) — ready to render.")
 
     def _on_regenerate_clicked(self) -> None:
         if self._last_params:
@@ -1671,6 +1817,7 @@ class MainWindow(QMainWindow):
         self._generate_btn.setEnabled(False)
         self._generate_btn.setText("⏳  Illustrating…")
         self._preview_render_btn.setEnabled(False)
+        self._storyboard_btn.setEnabled(False)
 
         cis_pipeline = CISPipeline(
             llm_manager=self.llm,
@@ -1705,6 +1852,7 @@ class MainWindow(QMainWindow):
         self._generate_btn.setEnabled(False)
         self._generate_btn.setText("⏳  Generating…")
         self._preview_render_btn.setEnabled(False)
+        self._storyboard_btn.setEnabled(False)
 
         self._progress_dlg = ProgressDialog(self)
         self._progress_dlg.setWindowTitle(
@@ -1724,6 +1872,7 @@ class MainWindow(QMainWindow):
         self._generate_btn.setEnabled(True)
         self._generate_btn.setText("🎬  Generate Video")
         self._preview_render_btn.setEnabled(True)
+        self._storyboard_btn.setEnabled(True)
 
         if self._progress_dlg:
             self._progress_dlg.mark_complete(success, output_path)
@@ -1735,6 +1884,10 @@ class MainWindow(QMainWindow):
             last_script = getattr(active_pipe, "last_script_used", "") or getattr(self.pipeline, "last_script_used", "")
             if last_script and not self._script_edit.toPlainText().strip():
                 self._script_edit.setPlainText(last_script)
+            last_scenes = getattr(active_pipe, "last_scenes_used", None) or getattr(self.pipeline, "last_scenes_used", None)
+            if isinstance(last_scenes, list) and last_scenes:
+                self._edited_scenes = [dict(s) for s in last_scenes]
+                self._scenes_source_fingerprint = (self._topic_edit.text().strip(), self._script_edit.toPlainText().strip())
             # Styled success path label
             fname = os.path.basename(output_path)
             self._output_path_lbl.setText(f"✅  Saved: {fname}")
@@ -1753,25 +1906,122 @@ class MainWindow(QMainWindow):
     # Projects, Settings, Status
     # ------------------------------------------------------------------
 
+    def _collect_project_state(self, output_path: str = "") -> dict[str, Any]:
+        params = self._collect_params(preview_mode=False)
+        params["output_path"] = output_path or self._last_output_path
+        params["preplanned_scenes"] = list(self._edited_scenes)
+        if getattr(self, "_scene_graph", None):
+            params["scene_graph"] = self._scene_graph
+        return params
+
+    def _autosave_session(self) -> None:
+        try:
+            from utils.project_store import write_autosave
+            write_autosave(self._projects_dir, self._collect_project_state())
+        except Exception:
+            pass
+
+    def _check_crash_recovery_startup(self) -> None:
+        try:
+            from utils.project_store import check_crash_recovery
+            rec = check_crash_recovery(self._projects_dir)
+            if not rec:
+                return
+            self._recoverable_session = rec
+            self._status_bar.showMessage("Recoverable unsaved project found (use recover_session).")
+            if not getattr(self, "_allow_startup_prompts", True):
+                return
+            if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+                return
+            # Defer prompt until after MainWindow.show() and splash.finish(window) so modal box cannot hide behind splash
+            QTimer.singleShot(250, self._prompt_crash_recovery)
+        except Exception:
+            pass
+
+    def _prompt_crash_recovery(self) -> None:
+        try:
+            rec = self._recoverable_session
+            if not rec or not getattr(self, "_allow_startup_prompts", True) or not self.isVisible():
+                return
+            self.raise_()
+            self.activateWindow()
+            ans = QMessageBox.question(
+                self,
+                "Crash Recovery",
+                f"Recover unsaved work from '{rec.get('topic') or 'Untitled'}'?",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            self.recover_session(restore=(ans == QMessageBox.Yes))
+        except Exception:
+            pass
+
+    def recover_session(self, restore: bool = True) -> bool:
+        """Restore or clear an un-closed autosave session safely."""
+        from utils.project_store import mark_clean_shutdown
+        rec = self._recoverable_session
+        self._recoverable_session = None
+        if not rec or not restore:
+            mark_clean_shutdown(self._projects_dir)
+            return False
+        self._apply_loaded_project_data(rec)
+        self._status_bar.showMessage("Recovered previous unsaved project session.")
+        return True
+
+    def save_current_project(self, snapshot_label: str = "Manual Save") -> Optional[Path]:
+        try:
+            from utils.project_store import save_project
+            state = self._collect_project_state()
+            saved = save_project(
+                self._projects_dir,
+                state,
+                project_path=self._current_project_path,
+                snapshot_label=snapshot_label,
+            )
+            self._current_project_path = saved
+            self.config.add_recent_project(str(saved))
+            self._refresh_recent_projects()
+            self._status_bar.showMessage(f"💾 Saved project: {saved.name}")
+            return saved
+        except Exception as exc:
+            logger.debug("Could not save project: %s", exc)
+            return None
+
+    def _apply_loaded_project_data(self, data: dict[str, Any]) -> None:
+        self._topic_edit.setText(data.get("topic", ""))
+        self._script_edit.setPlainText(data.get("script", ""))
+        self._style_selector.set_selected_style(
+            data.get("style", "s1_rsa_whiteboard"),
+            variant=data.get("style_variant") or None,
+        )
+        if data.get("voice_id"):
+            self._voice_panel.set_selected_voice(data["voice_id"])
+        self._edited_scenes = list(data.get("preplanned_scenes") or [])
+        self._scenes_source_fingerprint = (str(data.get("topic", "")).strip(), str(data.get("script", "")).strip())
+        self._scene_graph = data.get("scene_graph")
+        out = data.get("output_path", "")
+        if out and os.path.exists(out):
+            self._last_output_path = out
+            self._output_path_lbl.setText(f"Project video: {os.path.basename(out)}")
+            self._output_path_lbl.setStyleSheet(
+                "color: #8B949E; font-size: 11px; background: transparent;"
+            )
+            self._output_path_lbl.setToolTip(out)
+            self._preview_player.load_video(out)
+
     def _save_project_record(self, params: dict, output_path: str) -> None:
         try:
+            from utils.project_store import save_project
             self.config.add_recent_topic(params.get("topic", ""))
             if params.get("script"):
                 self.config.add_recent_script(params["script"])
-            stamp = int(time.time())
-            proj = {
-                "timestamp": stamp,
-                "topic": params.get("topic", ""),
-                "script": params.get("script", ""),
-                "duration": params.get("duration", 30),
-                "style": params.get("style", "s1_rsa_whiteboard"),
-                "style_variant": params.get("style_variant", ""),
-                "format": params.get("format", "9:16"),
-                "voice_id": params.get("voice_id", ""),
-                "output_path": output_path,
-            }
-            fname = self._projects_dir / f"project_{stamp}.json"
-            atomic_write_json(fname, proj)
+            state = dict(params, output_path=output_path, preplanned_scenes=params.get("preplanned_scenes") or self._edited_scenes)
+            fname = save_project(
+                self._projects_dir,
+                state,
+                project_path=self._current_project_path,
+                snapshot_label="Exported MP4",
+            )
+            self._current_project_path = fname
             self.config.add_recent_project(str(fname))
             self._refresh_recent_projects()
         except Exception as exc:
@@ -1781,11 +2031,12 @@ class MainWindow(QMainWindow):
         self._recent_combo.blockSignals(True)
         self._recent_combo.clear()
         self._recent_combo.addItem("— Select recent project —", "")
-        files = sorted(self._projects_dir.glob("project_*.json"), reverse=True)[:12]
+        files = list(self._projects_dir.glob("*.stickproj")) + list(self._projects_dir.glob("project_*.json"))
         from utils.app_paths import get_install_dir
         legacy_dir = get_install_dir() / "projects"
         if legacy_dir.is_dir() and legacy_dir != self._projects_dir:
-            files = sorted(list(files) + list(legacy_dir.glob("project_*.json")), key=lambda p: p.name, reverse=True)[:12]
+            files = files + list(legacy_dir.glob("*.stickproj")) + list(legacy_dir.glob("project_*.json"))
+        files = sorted(files, key=lambda p: p.stat().st_mtime if p.is_file() else 0.0, reverse=True)[:12]
         for f in files:
             try:
                 with open(f, "r", encoding="utf-8") as fh:
@@ -1801,24 +2052,10 @@ class MainWindow(QMainWindow):
         if not path or not os.path.exists(path):
             return
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            self._topic_edit.setText(data.get("topic", ""))
-            self._script_edit.setPlainText(data.get("script", ""))
-            self._style_selector.set_selected_style(
-                data.get("style", "s1_rsa_whiteboard"),
-                variant=data.get("style_variant") or None,
-            )
-            if data.get("voice_id"):
-                self._voice_panel.set_selected_voice(data["voice_id"])
-            out = data.get("output_path", "")
-            if out and os.path.exists(out):
-                self._output_path_lbl.setText(f"Project video: {os.path.basename(out)}")
-                self._output_path_lbl.setStyleSheet(
-                    "color: #8B949E; font-size: 11px; background: transparent;"
-                )
-                self._output_path_lbl.setToolTip(out)
-                self._preview_player.load_video(out)
+            from utils.project_store import load_project
+            data = load_project(path)
+            self._current_project_path = Path(path)
+            self._apply_loaded_project_data(data)
         except Exception as exc:
             logger.warning("Failed to load recent project: %s", exc)
 
@@ -1844,10 +2081,12 @@ class MainWindow(QMainWindow):
                 self.llm.default_model = updates.get("llm_model")
             self.llm.context_window = int(updates.get("llm_context_window", 2048))
             self.llm.default_temperature = float(updates.get("llm_temperature", 0.7))
+            self.llm.gpu_layers_pref = int(updates.get("llm_gpu_layers", -1))
+            self.llm.use_mmap = bool(updates.get("llm_use_mmap", True))
             self.pipeline._encoder.use_hardware = bool(updates.get("use_hardware_encoding", True))
             if updates.get("output_dir"):
                 self.pipeline.output_dir = Path(self.config.get_output_dir())
-            self._check_ollama_status()
+            self._check_ai_status()
 
     def _show_about_dialog(self) -> None:
         license_html = (
@@ -1926,7 +2165,7 @@ class MainWindow(QMainWindow):
         ))
         self._upd_worker.start()
 
-    def _check_ollama_status(self) -> None:
+    def _check_ai_status(self) -> None:
         if self._status_worker is not None and self._status_worker.isRunning():
             return
         self._status_worker = _StatusCheckWorker(self.llm, self.tts, self)
@@ -2088,8 +2327,12 @@ class MainWindow(QMainWindow):
 
     def cleanup_workers(self) -> None:
         """Stop timers and wait gracefully for all background worker threads before exit."""
+        self._startup_status.stop()
+        self._startup_update.stop()
         if hasattr(self, "_status_timer"):
             self._status_timer.stop()
+        if hasattr(self, "_autosave_timer"):
+            self._autosave_timer.stop()
         if hasattr(self, "_script_len_timer"):
             self._script_len_timer.stop()
         if hasattr(self, "_preview_player"):
@@ -2117,4 +2360,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self.cleanup_workers()
         self._save_settings()
+        try:
+            from utils.project_store import mark_clean_shutdown
+            mark_clean_shutdown(self._projects_dir)
+        except Exception:
+            pass
         super().closeEvent(event)

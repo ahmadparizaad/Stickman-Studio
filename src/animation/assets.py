@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import re
 import textwrap
 from pathlib import Path
 from typing import Any, Optional
@@ -143,7 +144,7 @@ class AssetLibrary:
                 pass
 
         STATIC_PROPS = {
-            "HOUSE", "BUILDING", "OFFICE", "MONEY", "CAR", "TREE", "TABLE", "CHAIR",
+            "LADDER", "CRATE", "HOUSE", "BUILDING", "OFFICE", "MONEY", "CAR", "TREE", "TABLE", "CHAIR",
             "LAPTOP", "BOOK", "SCROLL", "STAR", "BAG", "TROPHY", "CROWN", "SIGN",
             "ENVELOPE", "PLANT", "SPEECH_BUBBLE", "THOUGHT_BUBBLE",
         }
@@ -218,6 +219,20 @@ class AssetLibrary:
         col = color or self.sp.get("accent", "#E94560")
         anim = max(0.0, min(1.0, t))
 
+        if name == "LADDER":
+            for i in range(13):
+                y0 = y+height*i/12
+                draw.line((x, y0, x+width, y0), "#925C39", max(2, width//12))
+            for x0 in (x, x+width):
+                draw.line((x0, y, x0, y+height), "#56341F", max(2, width//9))
+            return
+        if name == "CRATE":
+            stroke = max(2, width//14)
+            draw.rectangle((x, y, x+width, y+height), "#DB9146", "#703C21", stroke)
+            for a, b in ((0, 1), (1, 0)):
+                draw.line((x+a*width, y, x+b*width, y+height), "#864D27", stroke)
+            draw.line((x+stroke, y+stroke, x+width-stroke, y+stroke), "#FFCD79", stroke//2)
+            return
         dispatchers = {
             "HOUSE":           lambda d, _x, _y, _w, _h: self._draw_house(d, _x, _y, _w, _h),
             "BUILDING":        lambda d, _x, _y, _w, _h: self._draw_building(d, _x, _y, _w, _h),
@@ -1196,11 +1211,18 @@ class AssetLibrary:
         sid = str(style or style_params.get("id", "s1_rsa_whiteboard"))
         var = str(style_params.get("variant", "default"))
         narr = str(scene.get("narration", "")).strip() if scene else ""
-        sc_id = int(scene.get("id", 0)) if scene else 0
+        _raw_id = scene.get("scene_id", scene.get("id", 0)) if scene else 0
+        try:
+            sc_id = int(_raw_id)
+        except (TypeError, ValueError):
+            _m = re.search(r"(\d+)$", str(_raw_id or ""))
+            sc_id = int(_m.group(1)) if _m else 0
         use_lcm = bool(style_params.get("use_lcm") or (scene and scene.get("use_lcm")))
         narr_hash = hashlib.md5(narr.encode("utf-8")).hexdigest()[:8] if narr else ""
         bg_hex = str(style_params.get("bg", ""))
-        key = (bg_name.upper(), width, height, sid, var, bg_hex, sc_id, narr_hash, use_lcm)
+        from engine.world_state import normalize
+        world = normalize((scene or {}).get("world"), bg_name.upper())
+        key = (bg_name.upper(), width, height, sid, var, bg_hex, sc_id, narr_hash, use_lcm, tuple(world.items()))
         cached = AssetLibrary._BG_CACHE.get(key)
         if cached is not None:
             return cached
@@ -1322,6 +1344,8 @@ class AssetLibrary:
                     floor_y=floor_y,
                     style_params=sp,
                     style_id=sid,
+                    location=bg_name,
+                    world=(scene or {}).get("world"),
                 )
                 return
             except Exception as exc:

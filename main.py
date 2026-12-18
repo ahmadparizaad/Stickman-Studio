@@ -26,6 +26,7 @@ from utils.app_paths import (
     get_app_data_dir,
     get_icon_path,
     get_install_dir,
+    get_llm_dir,
     get_models_base_dir,
     is_frozen,
     save_storage_paths,
@@ -249,7 +250,9 @@ def main() -> int:
 
         config = ConfigManager()
         ff = find_ffmpeg()
-        llm = LLMManager(base_url=config.get("ollama_base_url"))
+        llm = LLMManager(models_dir=str(get_llm_dir()))
+        llm.gpu_layers_pref = int(config.get("llm_gpu_layers", -1))
+        llm.use_mmap = bool(config.get("llm_use_mmap", True))
         llm.default_temperature = float(config.get("llm_temperature", 0.7))
         tts = TTSManager(models_dir=config.get_voices_dir(), ffmpeg_path=ff)
         jobs = load_batch_queue(args.batch)
@@ -371,7 +374,9 @@ def main() -> int:
         splash.showMessage("Initializing AI engine...", Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignCenter, QColor("#4FC3F7"))
         app.processEvents()
 
-        llm_manager = LLMManager(base_url=config.get("ollama_base_url"))
+        llm_manager = LLMManager(models_dir=str(get_llm_dir()))
+        llm_manager.gpu_layers_pref = int(config.get("llm_gpu_layers", -1))
+        llm_manager.use_mmap = bool(config.get("llm_use_mmap", True))
         recommended = llm_manager.get_recommended_model() if config.get("llm_model") == "auto" else config.get("llm_model")
         llm_manager.default_model = recommended
         llm_manager.context_window = int(config.get("llm_context_window", 2048))
@@ -403,6 +408,7 @@ def main() -> int:
             llm_manager=llm_manager,
             tts_manager=tts_manager,
             pipeline=pipeline,
+            allow_startup_prompts=not args.smoke_check,
         )
         if icon_path is not None:
             window.setWindowIcon(QIcon(str(icon_path)))
@@ -411,8 +417,16 @@ def main() -> int:
 
         wx = config.get("window_x", -1)
         wy = config.get("window_y", -1)
-        ww = config.get("window_width", 1200)
-        wh = config.get("window_height", 850)
+        ww = int(config.get("window_width", 1200) or 1200)
+        wh = int(config.get("window_height", 850) or 850)
+        screen = app.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            ww = min(ww, max(760, avail.width() - 24))
+            wh = min(wh, max(620, avail.height() - 24))
+            if wx >= 0 and wy >= 0:
+                wx = max(avail.left(), min(wx, avail.right() - ww + 1))
+                wy = max(avail.top(), min(wy, avail.bottom() - wh + 1))
         window.resize(ww, wh)
         if wx >= 0 and wy >= 0:
             window.move(wx, wy)

@@ -16,6 +16,9 @@ datas = [
     (str(ROOT / "assets" / "fonts" / "OFL-Caveat.txt"), "licenses"),
     (str(ROOT / "assets" / "fonts" / "OFL-NotoSans.txt"), "licenses"),
 ]
+# Bundle offline embedded GGUF models when present in the build workspace
+if (ROOT / "models" / "llm").is_dir():
+    datas.append((str(ROOT / "models" / "llm"), "models/llm"))
 
 binaries = []
 hiddenimports = []
@@ -30,6 +33,10 @@ for pkg in (
     "espeakng_loader",
     "phonemizer",
     "piper",
+    "llama_cpp",
+    "defusedxml",
+    "jsonschema",
+    "pydantic",
     "onnxruntime",
     "tokenizers",
     "soundfile",
@@ -72,7 +79,6 @@ excludes = [
     "accelerate",
     "faster_whisper",
     "ctranslate2",
-    "llama_cpp",
     "weasyprint",
     "fitz",
     "pymupdf",

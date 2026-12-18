@@ -1,6 +1,6 @@
 """
 scene_planner.py - Converts topics and scripts into structured, non-repeating
-visual storyboards and duration-paced scripts using local Ollama or an
+visual storyboards and duration-paced scripts using embedded llama.cpp GGUF models or an
 intelligent offline domain & style-aware engine.
 """
 
@@ -73,6 +73,7 @@ _VALID_OBJECTS = {
     # Animals & Dynamic Story Props (Atharv Hatwar)
     "DOG", "PUPPY", "CAT", "KITTEN", "BIRD", "HORSE", "FISH",
     "ROCKET", "BICYCLE", "BIKE", "TREASURE_CHEST", "TREASURE", "BRAIN",
+    "ATOM", "FRACTIONS",
 }
 _VALID_EFFECTS = {
     "SPEECH_BUBBLE", "THOUGHT_BUBBLE", "ARROW",
@@ -84,7 +85,8 @@ _VALID_TRANSITIONS = {
     "FADE", "SLIDE_LEFT", "SLIDE_RIGHT", "CUT", "SNAP_CUT", "ZOOM_IN", "ZOOM_OUT", "WIPE", "VHS_GLITCH",
 }
 _VALID_CAMERAS = {
-    "WIDE", "MEDIUM", "CLOSE", "ZOOM_IN", "ZOOM_OUT", "PAN_LEFT", "PAN_RIGHT",
+    "WIDE", "MEDIUM", "CLOSE", "CLOSE_UP", "EXTREME_WIDE", "EXTREME_CLOSE",
+    "OVER_SHOULDER", "REVEAL", "ZOOM_IN", "ZOOM_OUT", "PAN_LEFT", "PAN_RIGHT",
     "PUNCH_IN", "SNAP_ZOOM", "CAMERA_SHAKE", "SLOW_ZOOM_IN", "SLOW_ZOOM_OUT",
 }
 _VALID_EMOTIONS = {"HAPPY", "SAD", "ANGRY", "CONFUSED", "NEUTRAL", "EXCITED", "SURPRISED"}
@@ -157,8 +159,18 @@ class ScenePlanner:
     def __init__(self, llm_manager: LLMManager) -> None:
         self.llm = llm_manager
 
-    def _is_ollama_running(self) -> bool:
-        return bool(self.llm and hasattr(self.llm, "check_ollama_running") and self.llm.check_ollama_running())
+    def _has_embedded_llm(self) -> bool:
+        if not self.llm:
+            return False
+        if hasattr(self.llm, "is_available"):
+            try:
+                return bool(self.llm.is_available())
+            except Exception:
+                return False
+        return bool(
+            hasattr(self.llm, "check_ollama_running")
+            and self.llm.check_ollama_running()
+        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -171,6 +183,7 @@ class ScenePlanner:
         duration: int = 30,
         style: str = "s1_rsa_whiteboard",
         format: str = "9:16",
+        name1: str = "Alex", name2: str = "Maya",
     ) -> list[dict]:
         """Parse *script* into validated, non-repeating, StylePack-aligned scene dicts."""
         pack, _sp = resolve_style_pack(style)
@@ -178,7 +191,7 @@ class ScenePlanner:
             script = self.generate_script(topic=topic or "Human Behavior", duration=duration, style=pack.id)
 
         try:
-            if self._is_ollama_running():
+            if self._has_embedded_llm():
                 prompt = self._build_planning_prompt(script, topic, duration, pack, format)
                 response = self.llm.generate(
                     prompt,
@@ -192,6 +205,19 @@ class ScenePlanner:
                             normalize_scene_for_composer(self._validate_scene(s, pack), style_id=pack.id)
                             for s in scenes
                         ]
+                        # Use the same physical constraints for local model responses.
+                        from engine.procedural_scene_engine import ProceduralSceneEngine
+                        from engine.story_context import annotate, stage_context
+                        engine = ProceduralSceneEngine(style_id=pack.id)
+                        for i, sc in enumerate(annotate(scenes)):
+                            line = sc["narration"]
+                            context = sc.pop("context")
+                            if engine._detect_explicit_action_verb(line.lower()):
+                                physical = engine.generate_scene_for_narration(line, i, len(scenes), topic=topic)
+                                drawings = [o for o in sc["objects"] if isinstance(o, dict) and "drawing" in o]
+                                physical["objects"].extend(drawings)
+                                sc.update({k: v for k, v in physical.items() if k != "duration"})
+                            stage_context(sc, context)
                         scenes = self._diversify_scenes(scenes, pack=pack)
                         scenes = self._assign_ids_and_durations(scenes, duration)
                         from engine.smart_video_director import SmartVideoDirector
@@ -204,26 +230,26 @@ class ScenePlanner:
         logger.info("ScenePlanner: using intelligent semantic story planner (%s)", pack.id)
         try:
             from engine.script_intelligence import ScriptIntelligenceEngine
-            beats = ScriptIntelligenceEngine.parse_script_to_story_beats(script)
-            if len(beats) >= 2:
+            beats = ScriptIntelligenceEngine.parse_script_to_story_beats(script, name1, name2)
+            if beats:
                 sec_per_beat = max(1.5, duration / float(len(beats)))
                 planned_scenes: list[dict] = []
                 for b_idx, beat in enumerate(beats):
                     sc = ScriptIntelligenceEngine.plan_visual_for_beat(
                         beat=beat,
                         context_history=planned_scenes,
-                        duration=sec_per_beat,
+                        duration=sec_per_beat, style_id=pack.id, topic=topic, total_beats=len(beats),
                     )
                     sc["id"] = b_idx + 1
                     planned_scenes.append(normalize_scene_for_composer(sc, style_id=pack.id))
                 from engine.smart_video_director import SmartVideoDirector
-                return SmartVideoDirector.direct_storyboard(planned_scenes)
+                return SmartVideoDirector.direct_storyboard(self._diversify_scenes(planned_scenes, pack))
         except Exception as exc:
             logger.warning("ScenePlanner ScriptIntelligenceEngine path note: %s", exc)
 
         fallback_scenes = self._create_fallback_scenes(script, duration, topic=topic, style_id=pack.id)
         from engine.smart_video_director import SmartVideoDirector
-        return SmartVideoDirector.direct_storyboard(fallback_scenes)
+        return SmartVideoDirector.direct_storyboard(self._diversify_scenes(fallback_scenes, pack))
 
     def shorten_script(
         self,
@@ -252,7 +278,7 @@ class ScenePlanner:
         """).strip()
 
         try:
-            if self._is_ollama_running():
+            if self._has_embedded_llm():
                 shortened = _clean_script_text(self.llm.generate(prompt, max_tokens=512, temperature=0.35))
                 if shortened and 12 <= len(shortened.split()) <= max_words * 1.15:
                     return shortened
@@ -331,7 +357,7 @@ class ScenePlanner:
         """).strip()
 
         try:
-            if self._is_ollama_running():
+            if self._has_embedded_llm():
                 improved = _clean_script_text(self.llm.generate(prompt, max_tokens=1024, temperature=0.55))
                 if improved and len(improved.split()) >= 8:
                     return improved
@@ -393,7 +419,7 @@ class ScenePlanner:
         """).strip()
 
         try:
-            if self._is_ollama_running():
+            if self._has_embedded_llm():
                 script = _clean_script_text(self.llm.generate(prompt, max_tokens=1024, temperature=0.72))
                 if script and len(script.split()) >= 12:
                     return script
@@ -689,7 +715,12 @@ class ScenePlanner:
             {format} video about "{topic}".
             
             Key Directing Rules:
-            - Never repeat the exact same background or camera angle back-to-back.
+            - Keep locations stable across connected beats. Prefer the action explicitly described.
+            - For a missing object, optionally include a drawing in objects. Use normalized x,y,width,height
+              and drawing.layers (up to 12). Each layer has kind (line, rect, ellipse, path or cubic bezier),
+              color (#RRGGBB), and points ([[x,y], ...] in 0..1, two for shapes, four for bezier).
+              Optional keys are ordered [time, x_offset, y_offset, scale, degrees] with time in 0..1.
+              Never include code or URLs.
             - MULTI-CHARACTER STAGING: For dialogues, debates, contrasts ("they vs you", "some people"),
               transactions, advice, or comparisons, feature TWO characters: ["PERSON_A", "PERSON_B"].
               Avoid keeping the entire video single-character.
@@ -708,7 +739,8 @@ class ScenePlanner:
 
     def _validate_scene(self, scene: dict, pack: StylePack) -> dict:
         result: dict[str, Any] = {}
-        result["id"] = int(scene.get("id", 0))
+        from engine.scene_contract import number
+        result["id"] = int(number(scene.get("id"), 0, 100000, 0))
         try:
             dur = float(scene.get("duration", 4.5))
         except (TypeError, ValueError):
@@ -732,6 +764,25 @@ class ScenePlanner:
                 result[field] = [v.upper() for v in raw if isinstance(v, str) and v.upper() in valid_set] or list(default)
             else:
                 result[field] = list(default)
+
+        from engine.vector_drawing import validate_drawing
+        objects = scene.get("objects")
+        if isinstance(objects, list):
+            for item in objects[:4]:
+                if not isinstance(item, dict) or "drawing" not in item:
+                    continue
+                try:
+                    drawing = validate_drawing(item["drawing"])
+                except ValueError as exc:
+                    logger.warning("Discarding invalid generated drawing: %s", exc)
+                    continue
+                result["objects"].append({
+                    "asset": "VECTOR", "drawing": drawing,
+                    "x": number(item.get("x"), .1, .9, .72),
+                    "y": number(item.get("y"), .1, .9, .38),
+                    "width": number(item.get("width"), .05, .65, .32),
+                    "height": number(item.get("height"), .05, .65, .24),
+                })
 
         # Intelligent multi-character enrichment:
         # If characters has only PERSON_A, check if action or narration indicates a 2-party interaction
@@ -797,7 +848,7 @@ class ScenePlanner:
                 narration=narration,
                 scene_idx=i,
                 total_scenes=len(buckets),
-                target_duration=est_dur,
+                target_duration=est_dur, topic=topic,
             )
             scenes.append(normalize_scene_for_composer(sc, style_id=pack.id))
 
@@ -806,18 +857,12 @@ class ScenePlanner:
         return scenes
 
     def _diversify_scenes(self, scenes: list[dict], pack: StylePack | None = None) -> list[dict]:
-        cameras = ["ZOOM_IN", "MEDIUM", "CLOSE", "PAN_RIGHT", "WIDE", "PAN_LEFT"]
-        bgs = list(pack.preferred_backgrounds) if pack and pack.preferred_backgrounds else [
-            "STAGE", "STREET", "ABSTRACT", "HOME", "OFFICE", "PARK", "CITY", "CLASSROOM"
-        ]
-        for i in range(1, len(scenes)):
-            if scenes[i].get("background") == scenes[i - 1].get("background") and len(bgs) > 1:
-                cur = scenes[i].get("background")
-                idx = (bgs.index(cur) + 1) % len(bgs) if cur in bgs else i % len(bgs)
-                scenes[i]["background"] = bgs[idx]
-            if scenes[i].get("camera") == scenes[i - 1].get("camera"):
-                scenes[i]["camera"] = cameras[i % len(cameras)]
-        return scenes
+        from engine.scene_contract import validate_scene, repair_runs
+        checked = [validate_scene(sc, style=pack.id if pack else "s1_rsa_whiteboard", index=i)
+                   for i, sc in enumerate(scenes)]
+        repair_runs(checked, [])
+        from engine.story_context import link_board
+        return link_board(checked)
 
     def _estimate_scene_count(self, script: str, duration: int, pacing_mult: float = 1.0) -> int:
         beat_sec = 4.2 * max(0.75, min(1.35, pacing_mult))

@@ -113,6 +113,163 @@ def _rotated_Paste_origin(x: float, y: float, w: float, h: float, angle_rad: flo
     return int(round(x + min(corners_x))), int(round(y + min(corners_y)))
 
 
+def render_stage(canvas, stage, t, duration, cache):
+    """Draw validated moving actors over the illustrated environment at the shot time."""
+    from animation.scene_composer import SceneComposer
+    from engine.scene_contract import validate_scene
+    key = ("stage", id(stage))
+    if key not in cache:
+        scene = validate_scene(stage, index=int(stage.get("scene_id", 1))-1)
+        composer = SceneComposer("s1_rsa_whiteboard", *canvas.size, fps=60)
+        if stage.get("dark_ink_surface"):
+            composer.renderer.params = dict(composer.renderer.params, head_fill="#182235")
+        cache[key] = (composer, scene)
+    composer, scene = cache[key]
+    frame = round(min(1., max(0., t/duration)) * max(0, round(duration*60)-1))
+    return next(composer.compose_scene_stream(scene, duration, sample_frames=(frame,), stage_canvas=canvas))
+
+
+def render_layers(layers, t_local, w, h, _get_image, _get_font, scaled_cache):
+    """Shared animated layer pass for final frames and low resolution visual checks."""
+    px_scale = w / 1280.0
+    canvas = Image.new("RGBA", (w, h), (250, 248, 243, 255))
+
+    for layer in layers:
+        l_from = float(layer.get("from", 0.0))
+        l_to = layer.get("to")
+        if t_local < l_from:
+            continue
+        if l_to is not None and t_local > float(l_to):
+            continue
+
+        l_type = str(layer.get("type", ""))
+        keys = layer.get("keys") or []
+        defaults = {
+            "x": float(layer.get("x", 0.0)),
+            "y": float(layer.get("y", 0.0)),
+            "w": float(layer.get("w", 100.0)),
+            "h": float(layer.get("h", 0.0)),
+            "angle": float(layer.get("angle", 0.0)),
+            "alpha": float(layer.get("alpha", 1.0)),
+            "scaleX": float(layer.get("scaleX", 1.0)),
+            "scaleY": float(layer.get("scaleY", 1.0)),
+            "progress": 1.0,
+        }
+        st = _interpolate_keys(keys, t_local, defaults)
+        alpha = max(0.0, min(1.0, st["alpha"]))
+        if alpha <= 0.01:
+            continue
+
+        if l_type == "stage":
+            canvas = render_stage(canvas, layer["stage"], t_local, max(.1, layer["duration"]), scaled_cache)
+        elif l_type == "image":
+            rel_p = str(layer.get("path", ""))
+            src = _get_image(rel_p)
+            if src is None:
+                continue
+            draw_w = max(4, int(round(st["w"] * px_scale)))
+            if st["h"] > 0:
+                draw_h = max(4, int(round(st["h"] * px_scale)))
+            else:
+                draw_h = max(4, int(round(draw_w * (src.height / max(1, src.width)))))
+
+            ck = (rel_p, draw_w, draw_h)
+            resized = scaled_cache.get(ck)
+            if resized is None:
+                resized = src if src.size == (draw_w, draw_h) else src.resize((draw_w, draw_h), Image.Resampling.BILINEAR)
+                if len(scaled_cache) < 48:
+                    scaled_cache[ck] = resized
+
+            sprite_img = resized
+            ang = st["angle"]
+            if alpha < 0.99:
+                sprite_img = sprite_img.copy()
+                a_ch = sprite_img.getchannel("A").point(lambda v: int(v * alpha))
+                sprite_img.putalpha(a_ch)
+
+            if abs(ang) > 0.002:
+                sprite_img = sprite_img.rotate(-math.degrees(ang), resample=Image.Resampling.BICUBIC, expand=True)
+                px, py = _rotated_Paste_origin(st["x"] * px_scale, st["y"] * px_scale, draw_w, draw_h, ang)
+            else:
+                px, py = int(round(st["x"] * px_scale)), int(round(st["y"] * px_scale))
+            canvas.alpha_composite(sprite_img, (px, py))
+
+        elif l_type == "ellipse":
+            ew = max(4, int(round(st["w"] * st["scaleX"] * px_scale)))
+            eh = max(4, int(round((st["h"] or st["w"]) * st["scaleY"] * px_scale)))
+            piv_x = float(layer.get("pivotX", layer.get("w", 0.0) * 0.5)) * px_scale
+            piv_y = float(layer.get("pivotY", (layer.get("h") or layer.get("w", 0.0)) * 0.5)) * px_scale
+            cx = st["x"] * px_scale + piv_x
+            cy = st["y"] * px_scale + piv_y
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            od = ImageDraw.Draw(ov)
+            stroke_c = _hex_rgba(str(layer.get("stroke", "#38BDF8")), int(255 * alpha))
+            lw = max(1, int(round(float(layer.get("lineWidth", 3)) * px_scale)))
+            fill_str = str(layer.get("fill", "none"))
+            fill_c = None if fill_str.lower() == "none" else _hex_rgba(fill_str, int(255 * alpha))
+            od.ellipse([cx - ew * 0.5, cy - eh * 0.5, cx + ew * 0.5, cy + eh * 0.5], fill=fill_c, outline=stroke_c, width=lw)
+            canvas = Image.alpha_composite(canvas, ov)
+
+        elif l_type in ("line", "underline"):
+            prog = max(0.0, min(1.0, st["progress"]))
+            if prog <= 0.01:
+                continue
+            col = _hex_rgba(str(layer.get("color", "#191916")), int(255 * alpha))
+            lw = max(1, int(round(float(layer.get("lineWidth", 4)) * px_scale)))
+            if l_type == "underline":
+                x0, y0 = st["x"] * px_scale, st["y"] * px_scale
+                pts = [(x0, y0), (x0 + st["w"] * px_scale * prog, y0)]
+            else:
+                raw_pts = layer.get("points") or []
+                if len(raw_pts) < 2:
+                    continue
+                pts_all = [(float(p[0]) * px_scale, float(p[1]) * px_scale) for p in raw_pts]
+                # Draw progressive polyline up to *prog*
+                x0, y0 = pts_all[0]
+                x1, y1 = pts_all[-1]
+                pts = [(x0, y0), (x0 + (x1 - x0) * prog, y0 + (y1 - y0) * prog)] if len(pts_all) == 2 else pts_all[:max(2, int(len(pts_all) * prog))]
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ImageDraw.Draw(ov).line(pts, fill=col, width=lw)
+            canvas = Image.alpha_composite(canvas, ov)
+
+        elif l_type == "arrow":
+            prog = max(0.0, min(1.0, st["progress"]))
+            if prog <= 0.01:
+                continue
+            col = _hex_rgba(str(layer.get("color", "#E63946")), int(255 * alpha))
+            lw = max(2, int(round(float(layer.get("lineWidth", 5)) * px_scale)))
+            x0, y0 = st["x"] * px_scale, st["y"] * px_scale
+            x1 = x0 + st["w"] * px_scale * prog
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            od = ImageDraw.Draw(ov)
+            od.line([(x0, y0), (x1, y0)], fill=col, width=lw)
+            if prog > 0.75:
+                head = max(8, lw * 3)
+                od.polygon([(x1 + head * 0.4, y0), (x1 - head, y0 - head * 0.65), (x1 - head, y0 + head * 0.65)], fill=col)
+            canvas = Image.alpha_composite(canvas, ov)
+
+        elif l_type == "text":
+            txt = str(layer.get("text", "")).strip()
+            if not txt:
+                continue
+            sz_px = max(12, int(round(float(layer.get("size", 36)) * px_scale)))
+            fnt = _get_font(sz_px, bold=bool(layer.get("bold", True)))
+            available = min(w - st["x"]*px_scale - .04*w, st["w"]*px_scale)
+            if "w" in layer and available > 0 and fnt.getlength(txt) > available:
+                sz_px = max(8, int(sz_px * available / fnt.getlength(txt)))
+                fnt = _get_font(sz_px, bold=bool(layer.get("bold", True)))
+            col = _hex_rgba(str(layer.get("color", "#191916")), int(255 * alpha))
+            tx, ty = st["x"] * px_scale, st["y"] * px_scale
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            tone = sum(col[:3]) / 3
+            border = (12, 20, 35) if tone > 128 else (251, 250, 247)
+            ImageDraw.Draw(ov).text((tx, ty), txt, fill=col, font=fnt,
+                                    stroke_width=max(1, round(sz_px/17)), stroke_fill=(*border, int(205*alpha)))
+            canvas = Image.alpha_composite(canvas, ov)
+
+    return canvas
+
+
 class CISManifestRenderer:
     """Executes CIS `project.json` manifests natively via Pillow and FFmpeg."""
 
@@ -143,8 +300,6 @@ class CISManifestRenderer:
         w = int(manifest.get("width", 1080))
         h = int(manifest.get("height", 1920))
         fps = max(12, int(manifest.get("fps", 24)))
-        # Manifest lays out layers on logical 1280px width plane
-        px_scale = w / 1280.0
         shots = manifest.get("shots") or []
         captions = manifest.get("captions") or []
         if not shots:
@@ -246,7 +401,7 @@ class CISManifestRenderer:
         total_dur = max(0.5, float(shots[-1].get("end", 1.0)))
         total_frames = max(1, int(round(total_dur * fps)))
         written_frames = 0
-        scaled_cache: dict[tuple[str, int, int], Image.Image] = {}
+        scaled_cache: dict[tuple, Any] = {}
 
         try:
             for s_idx, shot in enumerate(shots):
@@ -259,6 +414,7 @@ class CISManifestRenderer:
 
                 # Clear scaled sprite cache per shot so RAM remains bounded
                 scaled_cache.clear()
+                image_cache.clear()
 
                 for f_i in range(shot_frames):
                     if cancel_check and cancel_check():
@@ -267,131 +423,7 @@ class CISManifestRenderer:
 
                     t_local = (f_i / float(fps))
                     current_time = s_start + t_local
-                    canvas = Image.new("RGBA", (w, h), (250, 248, 243, 255))
-
-                    for layer in layers:
-                        l_from = float(layer.get("from", 0.0))
-                        l_to = layer.get("to")
-                        if t_local < l_from:
-                            continue
-                        if l_to is not None and t_local > float(l_to):
-                            continue
-
-                        l_type = str(layer.get("type", ""))
-                        keys = layer.get("keys") or []
-                        defaults = {
-                            "x": float(layer.get("x", 0.0)),
-                            "y": float(layer.get("y", 0.0)),
-                            "w": float(layer.get("w", 100.0)),
-                            "h": float(layer.get("h", 0.0)),
-                            "angle": float(layer.get("angle", 0.0)),
-                            "alpha": float(layer.get("alpha", 1.0)),
-                            "scaleX": float(layer.get("scaleX", 1.0)),
-                            "scaleY": float(layer.get("scaleY", 1.0)),
-                            "progress": 1.0,
-                        }
-                        st = _interpolate_keys(keys, t_local, defaults)
-                        alpha = max(0.0, min(1.0, st["alpha"]))
-                        if alpha <= 0.01:
-                            continue
-
-                        if l_type == "image":
-                            rel_p = str(layer.get("path", ""))
-                            src = _get_image(rel_p)
-                            if src is None:
-                                continue
-                            draw_w = max(4, int(round(st["w"] * px_scale)))
-                            if st["h"] > 0:
-                                draw_h = max(4, int(round(st["h"] * px_scale)))
-                            else:
-                                draw_h = max(4, int(round(draw_w * (src.height / max(1, src.width)))))
-
-                            ck = (rel_p, draw_w, draw_h)
-                            resized = scaled_cache.get(ck)
-                            if resized is None:
-                                resized = src if src.size == (draw_w, draw_h) else src.resize((draw_w, draw_h), Image.Resampling.BILINEAR)
-                                if len(scaled_cache) < 48:
-                                    scaled_cache[ck] = resized
-
-                            sprite_img = resized
-                            ang = st["angle"]
-                            if alpha < 0.99:
-                                sprite_img = sprite_img.copy()
-                                a_ch = sprite_img.getchannel("A").point(lambda v: int(v * alpha))
-                                sprite_img.putalpha(a_ch)
-
-                            if abs(ang) > 0.002:
-                                sprite_img = sprite_img.rotate(-math.degrees(ang), resample=Image.Resampling.BICUBIC, expand=True)
-                                px, py = _rotated_Paste_origin(st["x"] * px_scale, st["y"] * px_scale, draw_w, draw_h, ang)
-                            else:
-                                px, py = int(round(st["x"] * px_scale)), int(round(st["y"] * px_scale))
-                            canvas.alpha_composite(sprite_img, (px, py))
-
-                        elif l_type == "ellipse":
-                            ew = max(4, int(round(st["w"] * st["scaleX"] * px_scale)))
-                            eh = max(4, int(round((st["h"] or st["w"]) * st["scaleY"] * px_scale)))
-                            piv_x = float(layer.get("pivotX", layer.get("w", 0.0) * 0.5)) * px_scale
-                            piv_y = float(layer.get("pivotY", (layer.get("h") or layer.get("w", 0.0)) * 0.5)) * px_scale
-                            cx = st["x"] * px_scale + piv_x
-                            cy = st["y"] * px_scale + piv_y
-                            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                            od = ImageDraw.Draw(ov)
-                            stroke_c = _hex_rgba(str(layer.get("stroke", "#38BDF8")), int(255 * alpha))
-                            lw = max(1, int(round(float(layer.get("lineWidth", 3)) * px_scale)))
-                            fill_str = str(layer.get("fill", "none"))
-                            fill_c = None if fill_str.lower() == "none" else _hex_rgba(fill_str, int(255 * alpha))
-                            od.ellipse([cx - ew * 0.5, cy - eh * 0.5, cx + ew * 0.5, cy + eh * 0.5], fill=fill_c, outline=stroke_c, width=lw)
-                            canvas = Image.alpha_composite(canvas, ov)
-
-                        elif l_type in ("line", "underline"):
-                            prog = max(0.0, min(1.0, st["progress"]))
-                            if prog <= 0.01:
-                                continue
-                            col = _hex_rgba(str(layer.get("color", "#191916")), int(255 * alpha))
-                            lw = max(1, int(round(float(layer.get("lineWidth", 4)) * px_scale)))
-                            if l_type == "underline":
-                                x0, y0 = st["x"] * px_scale, st["y"] * px_scale
-                                pts = [(x0, y0), (x0 + st["w"] * px_scale * prog, y0)]
-                            else:
-                                raw_pts = layer.get("points") or []
-                                if len(raw_pts) < 2:
-                                    continue
-                                pts_all = [(float(p[0]) * px_scale, float(p[1]) * px_scale) for p in raw_pts]
-                                # Draw progressive polyline up to *prog*
-                                x0, y0 = pts_all[0]
-                                x1, y1 = pts_all[-1]
-                                pts = [(x0, y0), (x0 + (x1 - x0) * prog, y0 + (y1 - y0) * prog)] if len(pts_all) == 2 else pts_all[:max(2, int(len(pts_all) * prog))]
-                            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                            ImageDraw.Draw(ov).line(pts, fill=col, width=lw)
-                            canvas = Image.alpha_composite(canvas, ov)
-
-                        elif l_type == "arrow":
-                            prog = max(0.0, min(1.0, st["progress"]))
-                            if prog <= 0.01:
-                                continue
-                            col = _hex_rgba(str(layer.get("color", "#E63946")), int(255 * alpha))
-                            lw = max(2, int(round(float(layer.get("lineWidth", 5)) * px_scale)))
-                            x0, y0 = st["x"] * px_scale, st["y"] * px_scale
-                            x1 = x0 + st["w"] * px_scale * prog
-                            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                            od = ImageDraw.Draw(ov)
-                            od.line([(x0, y0), (x1, y0)], fill=col, width=lw)
-                            if prog > 0.75:
-                                head = max(8, lw * 3)
-                                od.polygon([(x1 + head * 0.4, y0), (x1 - head, y0 - head * 0.65), (x1 - head, y0 + head * 0.65)], fill=col)
-                            canvas = Image.alpha_composite(canvas, ov)
-
-                        elif l_type == "text":
-                            txt = str(layer.get("text", "")).strip()
-                            if not txt:
-                                continue
-                            sz_px = max(12, int(round(float(layer.get("size", 36)) * px_scale)))
-                            fnt = _get_font(sz_px, bold=bool(layer.get("bold", True)))
-                            col = _hex_rgba(str(layer.get("color", "#191916")), int(255 * alpha))
-                            tx, ty = st["x"] * px_scale, st["y"] * px_scale
-                            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                            ImageDraw.Draw(ov).text((tx, ty), txt, fill=col, font=fnt)
-                            canvas = Image.alpha_composite(canvas, ov)
+                    canvas = render_layers(layers, t_local, w, h, _get_image, _get_font, scaled_cache)
 
                     # Creator brand watermark pill if enabled
                     if brand_kit and brand_kit.get("watermark_enabled") and str(brand_kit.get("handle", "")).strip():

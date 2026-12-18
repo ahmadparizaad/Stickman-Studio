@@ -208,13 +208,21 @@ def detect_hardware_profile(
 
 
 def _find_existing_verified_file(filename: str, expected_sha256: str, candidate_dirs: list[Path]) -> Optional[Path]:
-    """Locate an already-installed or cached file that passes SHA-256 verification."""
+    """Locate an already-installed or cached file that passes SHA-256 and magic header verification."""
     for d in candidate_dirs:
         p = d / filename
         if p.is_file():
             ok, _ = verify_downloaded_file(p, expected_sha256=expected_sha256 or None, min_bytes=100)
-            if ok:
-                return p
+            if not ok:
+                continue
+            if filename.lower().endswith(".gguf"):
+                try:
+                    with open(p, "rb") as fh:
+                        if fh.read(4) != b"GGUF":
+                            continue
+                except OSError:
+                    continue
+            return p
     return None
 
 
@@ -543,7 +551,15 @@ def _verify_part_integrity(
 ) -> tuple[bool, str]:
     if verify_method == "authenticode":
         return verify_authenticode_signature(part_file, expected_signer or "Microsoft Corporation")
-    return verify_downloaded_file(part_file, expected_sha256=expected_sha256 or None, min_bytes=100)
+    ok, msg = verify_downloaded_file(part_file, expected_sha256=expected_sha256 or None, min_bytes=100)
+    if ok and part_file.name.lower().endswith(".gguf"):
+        try:
+            with open(part_file, "rb") as fh:
+                if fh.read(4) != b"GGUF":
+                    return False, "File does not start with valid GGUF magic header"
+        except OSError as exc:
+            return False, f"Failed to inspect GGUF header: {exc}"
+    return ok, msg
 
 
 def _probe_range_support(

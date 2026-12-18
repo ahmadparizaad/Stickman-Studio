@@ -67,15 +67,28 @@ brain/
 .system_generated/
 PROJECT_AUDIT/
 PROJECT_IMPLEMENTATION/
+AGENTS.md
+AI_HANDOVER.md
+ARCHITECTURE.md
+BUG_TRACKER.md
+DECISION_LOG.md
+IMPLEMENTATION_PLAN.md
+PERFORMANCE_REPORT.md
+PROGRESS.md
+TESTING_REPORT.md
+scripts/benchmark_direction.py
+scripts/probe_exports.py
 audit_*.py
 baseline_backup.zip
 *.bak
+*.stickproj.bak
 batch_queue.json
 brand_kits.json
 
 # Large model weights (keep repository lightweight)
 *.bin
 *.onnx
+*.gguf
 *.pt
 *.pth
 *.safetensors

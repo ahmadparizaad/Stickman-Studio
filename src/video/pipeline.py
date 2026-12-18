@@ -11,6 +11,8 @@ Designed specifically for 8 GB RAM / 4 GB VRAM laptops:
 
 from __future__ import annotations
 
+import copy
+import gc
 import logging
 import os
 import re
@@ -32,6 +34,7 @@ from captions.renderer import CaptionRenderer
 from engine.scene_planner import ScenePlanner
 from engine.timeline_manager import CentralTimelineManager
 from styles.style_packs import resolve_style_pack
+from utils.system_info import get_available_ram_mb
 from video.encoder import VideoEncoder
 
 logger = logging.getLogger(__name__)
@@ -94,6 +97,7 @@ class VideoPipeline:
         self._cancel_event = threading.Event()
         self._active_process = None
         self.last_script_used: str = ""
+        self.last_scenes_used: list[dict] = []
 
         self._scene_planner = ScenePlanner(llm_manager=llm_manager)
         self._caption_generator = CaptionGenerator()
@@ -324,7 +328,7 @@ class VideoPipeline:
                 scene_dur = round(max(dur + 0.12, 1.2), 3)
                 if use_preplanned and b_idx < len(preplanned):
                     sc = dict(preplanned[b_idx])
-                    sc["duration"] = scene_dur
+                    sc["duration"] = max(scene_dur, float(sc.get("duration") or scene_dur))
                     sc["narration"] = clean_text
                 else:
                     sc = ScriptIntelligenceEngine.plan_visual_for_beat(
@@ -348,8 +352,9 @@ class VideoPipeline:
             # Apply Smart Video Director & Quality Control BEFORE locking the Central Timeline
             try:
                 from engine.smart_video_director import SmartVideoDirector
-                scenes = SmartVideoDirector.direct_storyboard(scenes)
-                log("Smart Video Director: applied dynamic camera cuts & kinetic staging.")
+                if not use_preplanned:
+                    scenes = SmartVideoDirector.direct_storyboard(scenes)
+                    log("Smart Video Director: applied dynamic camera cuts & kinetic staging.")
             except Exception as e:
                 logger.warning("SmartVideoDirector application skipped: %s", e)
 
@@ -359,9 +364,41 @@ class VideoPipeline:
                 sentence_audio=sentence_audio,
                 speaker1_name=n1,
                 speaker2_name=n2,
+                style=style,
+                auto_repair=not use_preplanned and params.get("auto_repair", True),
             )
+            if not qc_ok:
+                raise ValueError("Storyboard validation failed")
             for ql in qc_logs:
                 log(f"[QualityControl] {ql}")
+
+            if not use_preplanned:
+                from engine.story_context import link_board
+                scenes = link_board(scenes)
+            from engine.visual_direction import Direction, moving_preview
+            direction = Direction(params, "moving", log)
+            if direction.enabled:
+                ratio = direction.size / max(width, height)
+                probe = SceneComposer(style, round(width*ratio), round(height*ratio),
+                                      fps=fps, style_variant=style_variant,
+                                      max_render_ram_gb=max_render_ram_gb)
+                for i, scene in enumerate(scenes):
+                    chosen = direction.choose(scene, lambda s: moving_preview(probe, s), self._cancel_check)
+                    if chosen is None or self._cancel_check():
+                        return None
+                    scenes[i] = chosen
+                log(f"Checked {len(scenes)} moving scenes using three procedural preview frames each.")
+                from engine.visual_critic import VisualCritic
+                critic_rep = VisualCritic.review_storyboard(
+                    scenes, sentence_audio=sentence_audio, frames_by_scene=direction.last_frames,
+                    llm_manager=getattr(self, "llm_manager", None),
+                )
+                QualityControlValidator.last_critic_report = critic_rep
+                log(
+                    f"[VisualCritic] mode={critic_rep['evaluation_mode']} "
+                    f"score={critic_rep['overall_score']}/100 warnings={len(critic_rep['warnings'])}"
+                )
+                direction.last_frames.clear()
 
             # Authoritative Central Timeline Orchestration (0ms drift locked on final scenes)
             timeline_mgr = CentralTimelineManager(fps=fps)
@@ -404,6 +441,8 @@ class VideoPipeline:
                 timeline_manager=timeline_mgr,
             )
             report("Mixing audio", 58)
+            if unload_llm:
+                self._unload_llm()
 
             # ==============================================================
             # STAGE 5+6+7 – Captions + Streaming Animation + FFmpeg Encode (58-100%)
@@ -517,6 +556,11 @@ class VideoPipeline:
                         last_stage_reported = stage
                         report(stage, 60 + int(frac * 38))
 
+                # Long-video & memory-pressure guard for 8 GB systems
+                if scene_idx and ((scene_idx % 10 == 0) or (0 < get_available_ram_mb() < 900)):
+                    SceneComposer.clear_caches()
+                    gc.collect()
+
             if self._cancel_check():
                 try:
                     process.kill()
@@ -532,6 +576,8 @@ class VideoPipeline:
             if not success or not os.path.exists(output_path):
                 log("Video encoding failed.")
                 return None
+
+            self.last_scenes_used = copy.deepcopy(scenes)
 
             # ==============================================================
             # STAGE 8 – Quality Validation (98-100%)
@@ -565,6 +611,8 @@ class VideoPipeline:
                         log(f"Exported companion SRT subtitles: {srt_path}")
                 except Exception as exc:
                     logger.warning("SRT sidecar export failed: %s", exc)
+            if validation_ok and not preview_mode and not self._cancel_check():
+                direction.finish()
             log(f"Export complete: {output_path}")
             return output_path
 

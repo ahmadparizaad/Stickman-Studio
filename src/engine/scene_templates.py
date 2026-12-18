@@ -970,7 +970,7 @@ def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "s1_rsa_
         chars_out: list[dict[str, Any]] = []
         n = max(1, len(raw_chars))
         for idx, cid in enumerate(raw_chars[:3]):
-            if idx < len(tpl_chars) and len(raw_chars) == len(tpl_chars):
+            if "action" not in scene and idx < len(tpl_chars) and len(raw_chars) == len(tpl_chars):
                 cdict = dict(tpl_chars[idx])
                 cdict["id"] = cid
                 if action not in ("STAND", ""):
@@ -1072,7 +1072,7 @@ def normalize_scene_for_composer(scene: dict[str, Any], style_id: str = "s1_rsa_
     elif isinstance(raw_objs, list):
         normalized["objects"] = [dict(o) for o in raw_objs if isinstance(o, dict)]
 
-    trans = str(normalized.get("transition", normalized.get("transition_in", pack.preferred_transition))).upper()
+    trans = str(normalized.get("transition_in", normalized.get("transition", pack.preferred_transition))).upper()
     normalized["transition_in"] = trans
     normalized.setdefault("camera", pack.preferred_camera)
     normalized.setdefault("background", pack.default_background)

@@ -64,12 +64,12 @@ class TestPackagingAndInstaller(unittest.TestCase):
         cls.app = _app()
 
     def test_semver_comparison_and_trusted_urls(self) -> None:
-        self.assertTrue(updater.is_newer_version("v2.7.1", "2.7.0"))
-        self.assertTrue(updater.is_newer_version("2.8.0", "2.7.0"))
-        self.assertFalse(updater.is_newer_version("2.7.0", "2.7.0"))
-        self.assertFalse(updater.is_newer_version("2.7.0-rc.1", "2.7.0"))
-        self.assertTrue(updater.is_newer_version("2.7.0", "2.7.0-rc.1"))
-        self.assertEqual(APP_VERSION, "2.7.0")
+        self.assertTrue(updater.is_newer_version("v3.0.1", "3.0.0"))
+        self.assertTrue(updater.is_newer_version("3.1.0", "3.0.0"))
+        self.assertFalse(updater.is_newer_version("3.0.0", "3.0.0"))
+        self.assertFalse(updater.is_newer_version("3.0.0-rc.1", "3.0.0"))
+        self.assertTrue(updater.is_newer_version("3.0.0", "3.0.0-rc.1"))
+        self.assertEqual(APP_VERSION, "3.0.0")
 
         self.assertTrue(is_trusted_download_url("https://github.com/atharv01h/Stickman-Studio/releases/latest"))
         self.assertTrue(is_trusted_download_url("https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"))
@@ -177,12 +177,17 @@ class TestPackagingAndInstaller(unittest.TestCase):
         with mock.patch("ui.update_dialog.UpdateDialog._start_check", return_value=None):
             ud = UpdateDialog()
             ud.close()
+            ud.deleteLater()
         dd = DiagnosticsDialog()
         self.assertIn("Diagnostic", dd._report.toPlainText())
         dd.close()
+        dd.deleteLater()
         sd = SetupRepairDialog(mode="repair")
         self.assertGreater(len(sd._status_box.toPlainText()), 10)
         sd.close()
+        sd.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def test_parallel_range_download_and_mirror_fallback(self) -> None:
         import json

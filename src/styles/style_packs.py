@@ -798,6 +798,112 @@ STYLE_PACKS: dict[str, StylePack] = {
         caption_text_color="#1A1A1A",
         caption_bg_color="#FDFDFC",
     ),
+    "s16_paper_cutout": StylePack(
+        id="s16_paper_cutout",
+        code="S16",
+        collection="artistic",
+        name="S16 Paper Cutout Diorama",
+        short_desc="Tactile construction-paper cutouts, layered diorama drop-shadows, and warm craft tones.",
+        bg="#F4EFE6",
+        bg_secondary="#E8DFD1",
+        fg="#292524",
+        accent="#D97706",
+        accent_secondary="#0D9488",
+        character_palette=("#292524", "#D97706", "#0D9488", "#BE123C"),
+        head_fill="#F4EFE6",
+        filled_head=True,
+        line_width=4.6,
+        head_radius=20.0,
+        limb_taper=0.28,
+        line_technique="hand_drawn",
+        wobble_px=1.0,
+        primary_outfit="casual_layered",
+        paper_grain=0.26,
+        lighting_mode="paper_cutout",
+        default_background="WORKSHOP",
+        preferred_backgrounds=("WORKSHOP", "PARK", "HOME", "CITY"),
+        motion_feel="snappy_stop_motion",
+        ease_overshoot=0.22,
+        preferred_transition="SLIDE_LEFT",
+        preferred_camera="WIDE",
+        caption_font="Segoe UI Bold",
+        caption_text_color="#FFFFFF",
+        caption_stroke_color="#292524",
+        caption_bg_color="#292524",
+        caption_highlight_color="#F59E0B",
+        caption_pill_alpha=225,
+        preferred_music="calm",
+        preferred_sfx="pop",
+    ),
+    "s17_clay_procedural": StylePack(
+        id="s17_clay_procedural",
+        code="S17",
+        collection="artistic",
+        name="S17 Clay-Inspired Sculpted Studio",
+        short_desc="Soft rounded clay-like sculpted geometry, tactile studio rim highlights, and chunky playful limbs.",
+        bg="#EEF2FF",
+        bg_secondary="#E0E7FF",
+        fg="#1E1B4B",
+        accent="#E11D48",
+        accent_secondary="#0284C7",
+        character_palette=("#E11D48", "#0284C7", "#7C3AED", "#059669"),
+        head_fill="#FFF1F2",
+        filled_head=True,
+        line_width=5.4,
+        head_radius=21.0,
+        limb_taper=0.38,
+        line_technique="crisp",
+        primary_outfit="sculpt_round",
+        vignette_strength=0.18,
+        lighting_mode="clay_sculpt",
+        default_background="STAGE",
+        preferred_backgrounds=("STAGE", "HOME", "PARK", "CAFE"),
+        motion_feel="bouncy_clay",
+        ease_overshoot=0.26,
+        preferred_transition="ZOOM_IN",
+        preferred_camera="MEDIUM",
+        caption_font="Segoe UI Bold",
+        caption_text_color="#FFFFFF",
+        caption_stroke_color="#1E1B4B",
+        caption_bg_color="#1E1B4B",
+        caption_highlight_color="#FDA4AF",
+        caption_pill_alpha=225,
+        preferred_music="upbeat",
+        preferred_sfx="pop",
+    ),
+    "s18_educational_infographic": StylePack(
+        id="s18_educational_infographic",
+        code="S18",
+        collection="creator",
+        name="S18 Educational Infographic Clean",
+        short_desc="Crisp graph-paper coordinate grid, structured diagram accents, and clear lecture pacing.",
+        bg="#F8FAFC",
+        bg_secondary="#E2E8F0",
+        fg="#0F172A",
+        accent="#0284C7",
+        accent_secondary="#10B981",
+        character_palette=("#0F172A", "#0284C7", "#10B981", "#F59E0B"),
+        head_fill="#FFFFFF",
+        filled_head=False,
+        line_width=4.0,
+        head_radius=18.5,
+        limb_taper=0.18,
+        line_technique="crisp",
+        lighting_mode="infographic_grid",
+        default_background="CLASSROOM",
+        preferred_backgrounds=("CLASSROOM", "SCIENCE_LAB", "OFFICE", "ABSTRACT"),
+        motion_feel="smooth",
+        preferred_transition="SLIDE_RIGHT",
+        preferred_camera="MEDIUM",
+        caption_font="Segoe UI Bold",
+        caption_text_color="#FFFFFF",
+        caption_stroke_color="#0F172A",
+        caption_bg_color="#0F172A",
+        caption_highlight_color="#38BDF8",
+        caption_pill_alpha=220,
+        preferred_music="calm",
+        preferred_sfx="chime_soft",
+    ),
 }
 
 CREATOR_STYLE_IDS: tuple[str, ...] = (
@@ -809,6 +915,7 @@ CREATOR_STYLE_IDS: tuple[str, ...] = (
     "s5_dark_gold_wealth",
     "s6_chalkboard_academy",
     "s14_chameleon_adaptive",
+    "s18_educational_infographic",
 )
 
 ARTISTIC_STYLE_IDS: tuple[str, ...] = (
@@ -819,6 +926,8 @@ ARTISTIC_STYLE_IDS: tuple[str, ...] = (
     "s11_graffiti_punk",
     "s12_cinematic_noir",
     "s13_cinematic_storyteller",
+    "s16_paper_cutout",
+    "s17_clay_procedural",
 )
 
 AUTO_STYLE_IDS: tuple[str, ...] = ("auto",)
@@ -874,9 +983,20 @@ LEGACY_STYLE_MAP: dict[str, tuple[str, Optional[str]]] = {
 def resolve_style_pack(
     style_id: str,
     variant: Optional[str] = None,
+    custom_styles: Optional[dict[str, dict[str, Any]]] = None,
 ) -> tuple[StylePack, dict[str, Any]]:
-    """Resolve any style ID (including legacy names) to (StylePack, params_dict)."""
+    """Resolve any style ID (including legacy names and custom user styles) to (StylePack, params_dict)."""
     key = (style_id or "s1_rsa_whiteboard").strip().lower()
+    if custom_styles and key in custom_styles:
+        cfg = custom_styles[key]
+        base_pack = STYLE_PACKS.get(str(cfg.get("base", "s1_rsa_whiteboard")), STYLE_PACKS["s1_rsa_whiteboard"])
+        params = base_pack.to_params(variant)
+        for field_k in ("bg", "bg_secondary", "fg", "accent", "accent_secondary", "lighting_mode", "line_technique"):
+            if field_k in cfg:
+                params[field_k] = cfg[field_k]
+        params["id"] = key
+        params["name"] = str(cfg.get("name", key))
+        return base_pack, params
     if key in LEGACY_STYLE_MAP:
         mapped_id, mapped_var = LEGACY_STYLE_MAP[key]
         pack = STYLE_PACKS[mapped_id]
@@ -884,6 +1004,37 @@ def resolve_style_pack(
 
     pack = STYLE_PACKS.get(key) or STYLE_PACKS["s1_rsa_whiteboard"]
     return pack, pack.to_params(variant)
+
+
+def save_custom_style(projects_dir: str, style_id: str, recipe: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Persist a user-defined style override recipe cleanly in JSON."""
+    import json
+    from pathlib import Path
+    from utils.security_utils import atomic_write_json
+
+    target = Path(projects_dir) / "custom_styles.json"
+    styles = load_custom_styles(projects_dir)
+    clean_id = (style_id or "custom_style").strip().lower()
+    styles[clean_id] = dict(recipe, id=clean_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(target, styles)
+    return styles
+
+
+def load_custom_styles(projects_dir: str) -> dict[str, dict[str, Any]]:
+    """Load user-defined custom styles from disk safely."""
+    import json
+    from pathlib import Path
+
+    target = Path(projects_dir) / "custom_styles.json"
+    if not target.is_file():
+        return {}
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {str(k).lower(): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def get_style_choices() -> list[dict[str, Any]]:

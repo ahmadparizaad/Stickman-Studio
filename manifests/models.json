@@ -16,6 +16,11 @@
       "description": "Core Studio + FFmpeg + Kokoro-82M FP16 + Neural Semantic Brain + Piper US English Voice.",
       "components": ["ffmpeg_win64", "kokoro_fp16", "semantic_brain", "piper_lessac_en"]
     },
+    "offline_ai": {
+      "label": "Full Offline Generative AI (Embedded Qwen3 1.7B GGUF + Voices)",
+      "description": "Core Studio + FFmpeg + Kokoro-82M INT8 + MiniLM-L6 + Embedded Qwen3-1.7B Q4_K_M GGUF.",
+      "components": ["ffmpeg_win64", "kokoro_int8", "semantic_brain", "qwen3_1_7b_gguf"]
+    },
     "core_only": {
       "label": "App Only (Offline / Configure Later)",
       "description": "Installs only Stickman Studio binaries; download FFmpeg or AI models later from Settings.",
@@ -123,6 +128,54 @@
           "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
           "size_bytes": 4885,
           "sha256": "EFE19C417BED055F2D69908248C6BA650FA135BC868B0E6ABB3DA181DAB690A0"
+        }
+      ]
+    },
+    "qwen3_1_7b_gguf": {
+      "id": "qwen3_1_7b_gguf",
+      "name": "Embedded LLM — Qwen3 1.7B Instruct (Q4_K_M GGUF)",
+      "version": "1.0",
+      "target_subdir": "llm",
+      "license": "Apache-2.0",
+      "source_url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF",
+      "files": [
+        {
+          "filename": "Qwen3-1.7B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+          "size_bytes": 1107409472,
+          "sha256": "B139949C5BD74937AD8ED8C8CF3D9FFB1E99C866C823204DC42C0D91FA181897"
+        }
+      ]
+    },
+    "qwen3_4b_gguf": {
+      "id": "qwen3_4b_gguf",
+      "name": "Embedded LLM — Qwen3 4B Instruct (Q4_K_M GGUF)",
+      "version": "1.0",
+      "target_subdir": "llm",
+      "license": "Apache-2.0",
+      "source_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF",
+      "files": [
+        {
+          "filename": "Qwen3-4B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+          "size_bytes": 2497280256,
+          "sha256": "7485FE6F11AF29433BC51CAB58009521F205840F5B4AE3A32FA7F92E8534FDF5"
+        }
+      ]
+    },
+    "qwen2_5_0_5b_gguf": {
+      "id": "qwen2_5_0_5b_gguf",
+      "name": "Embedded LLM — Qwen2.5 0.5B Instruct (Q4_K_M GGUF)",
+      "version": "1.0",
+      "target_subdir": "llm",
+      "license": "Apache-2.0",
+      "source_url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "files": [
+        {
+          "filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+          "size_bytes": 491400032,
+          "sha256": "74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB"
         }
       ]
     }

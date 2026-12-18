@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds the Windows Inno Setup installer, optional Authenticode signature, SHA256SUMS, and release notes.
 #>
@@ -63,9 +63,9 @@ $sumFile = Join-Path $ReleaseDir "SHA256SUMS.txt"
 # Generate release notes file (UTF-8 without BOM; single-quoted template avoids PowerShell backtick/bell escapes)
 $SetupMB = [math]::Round($SetupExe.Length / 1MB, 2)
 $TemplateNotes = @'
-# Stickman Studio v2.7.0 (Windows x64)
+# Stickman Studio v3.0.0 (Windows x64)
 
-A complete, 100% offline local AI video production suite for Windows 10/11 (64-bit) - no Python setup, terminal commands, or paid cloud APIs required.
+A complete, 100% offline local AI video & animation studio for Windows 10/11 (64-bit) with embedded in-process llama.cpp GGUF inference, Generative Scene Engine, Scene Copilot natural-language editor, and 13-track timeline — no external Ollama server, Python setup, or paid cloud APIs required.
 
 ## Downloads
 - **Windows Setup Installer (`__SETUP_NAME__`, __SETUP_MB__ MB):** Lightweight online-capable installer with hardware detection, arbitrary drive selection, resumable SHA-256 verified downloads, and clean uninstallation.
@@ -77,14 +77,15 @@ A complete, 100% offline local AI video production suite for Windows 10/11 (64-b
 ## System Requirements
 - **OS:** Windows 10 or Windows 11 (64-bit x64)
 - **RAM:** 8 GB minimum (4 GB minimum for Lightweight profile)
-- **GPU:** Integrated Graphics (CPU mode) or NVIDIA GPU with NVENC hardware encoding
-- **Disk Space:** ~300 MB (Core + FFmpeg) to ~650 MB (with Kokoro-82M neural voices + Neural Semantic Brain)
+- **GPU:** Integrated Graphics (CPU mode) or NVIDIA GPU (4+ GB VRAM, NVENC & optional CUDA GGUF offload)
+- **Disk Space:** ~300 MB (Core + FFmpeg) to ~1.7 GB (with Kokoro-82M voices + MiniLM Semantic Brain + optional Embedded Qwen3 1.7B GGUF)
 
 ## External Prerequisites Downloaded Automatically (Verified by SHA-256)
-- **FFmpeg & FFprobe 9.1 Essentials** (~113.9 MB, GPL-3.0-or-later)
-- **Kokoro-82M Neural Voices** (~115 MB INT8 / ~196 MB FP16, Apache-2.0)
-- **In-Process Neural Semantic Brain** (`all-MiniLM-L6-v2` quantized, ~22.6 MB, Apache-2.0)
-- **Microsoft Visual C++ 2015-2022 Redistributable (x64)** (~24.4 MB, installed only if missing)
+- **FFmpeg & FFprobe Essentials** (GPL-3.0-or-later)
+- **Kokoro-82M Neural Voices** (INT8 / FP16, Apache-2.0)
+- **In-Process Neural Semantic Brain** (`all-MiniLM-L6-v2` quantized, Apache-2.0)
+- **Optional Embedded GGUF LLM (`Settings -> Embedded GGUF Model Manager`):** `Qwen3-1.7B-Q4_K_M`, `Qwen3-4B-Q4_K_M`, or `Qwen2.5-0.5B-Instruct-Q4_K_M` (Apache-2.0, Hugging Face GGUF)
+- **Microsoft Visual C++ 2015-2022 Redistributable (x64)** (installed only if missing)
 
 ## Security & SmartScreen Notice
 This open-source release is not signed with a paid EV Authenticode certificate. If Windows Defender SmartScreen shows a prompt, verify the SHA-256 checksum above and select **More info -> Run anyway**.

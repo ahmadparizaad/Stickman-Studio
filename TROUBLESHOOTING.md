@@ -1,7 +1,7 @@
 # Troubleshooting Guide — Stickman Studio
 
 ## 1. SmartScreen Shows "Windows protected your PC"
-Open-source releases are distributed without a paid Authenticode certificate. Always verify `StickmanStudio-Setup-v2.7.0-x64.exe` against the official `SHA256SUMS.txt` from GitHub Releases, then click **More info → Run anyway**.
+Open-source releases are distributed without a paid Authenticode certificate. Always verify `StickmanStudio-Setup-v3.0.0-x64.exe` against the official `SHA256SUMS.txt` from GitHub Releases, then click **More info → Run anyway**.
 
 ## 2. Missing or Corrupted FFmpeg / AI Models
 If a download was interrupted or a model file was moved or corrupted:

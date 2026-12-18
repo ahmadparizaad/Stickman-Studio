@@ -230,25 +230,20 @@ def recommend_model_for_system(
     free_vram_mb: Optional[int] = None,
 ) -> str:
     """
-    Return the name of the recommended Ollama model based on available
-    system resources.
-
-    Thresholds (conservative to leave headroom for the OS and UI):
-    - <  3 GB available RAM  → qwen2.5:0.5b   (~395 MB)
-    - <  5 GB available RAM  → qwen2.5:1.5b   (~934 MB)
-    - <  8 GB available RAM  → qwen2.5:3b     (~1.9 GB)
-    - >= 8 GB available RAM  → qwen2.5:7b     (~4.7 GB)
-
-    When enough VRAM is free (>= 2 GB), bumps up one tier.
+    Return the catalog ID of the recommended embedded GGUF model based on
+    available system resources (headroom preserved for OS, preview & render):
+    - < 2.2 GB free RAM                   -> qwen2.5-0.5b-q4 (~0.49 GB)
+    - >= 2.2 GB free RAM                  -> qwen3-1.7b-q4   (~1.18 GB default)
+    - >= 4.5 GB free RAM & >= 3 GB VRAM   -> qwen3-4b-q4     (~2.50 GB)
     """
     if available_ram_mb is None:
         available_ram_mb = get_available_ram_mb()
     if free_vram_mb is None:
         free_vram_mb = get_nvidia_free_vram_mb()
 
-    has_good_vram = free_vram_mb >= 2500  # >= 2.5 GB free VRAM
     avail_gb = available_ram_mb / 1024
-
-    if avail_gb >= 4.5 and has_good_vram:
-        return "qwen3.5:2b"
-    return "qwen3.5:0.8b"
+    if avail_gb >= 4.5 and free_vram_mb >= 3000:
+        return "qwen3-4b-q4"
+    if avail_gb >= 2.2:
+        return "qwen3-1.7b-q4"
+    return "qwen2.5-0.5b-q4"

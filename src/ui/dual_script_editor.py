@@ -278,7 +278,7 @@ class DualVoiceScriptEditor(QWidget):
         self._solo_mode_btn.setStyleSheet("""
             QPushButton {
                 background: #131A2B; color: #94A3B8; border: 1px solid #263248;
-                border-radius: 12px; padding: 4px 12px; font-size: 11px; font-weight: bold;
+                border-radius: 12px; padding: 4px 8px; font-size: 11px; font-weight: bold;
             }
             QPushButton:checked {
                 background: #0284C7; color: white; border-color: #38BDF8;
@@ -294,7 +294,7 @@ class DualVoiceScriptEditor(QWidget):
         self._dual_mode_btn.setStyleSheet("""
             QPushButton {
                 background: #131A2B; color: #94A3B8; border: 1px solid #263248;
-                border-radius: 12px; padding: 4px 12px; font-size: 11px; font-weight: bold;
+                border-radius: 12px; padding: 4px 8px; font-size: 11px; font-weight: bold;
             }
             QPushButton:checked {
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C3AED, stop:1 #F43F5E);

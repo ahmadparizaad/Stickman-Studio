@@ -78,6 +78,7 @@ class SemanticSceneBrain:
         self._session = None
         self._tokenizer = None
         self._initialized = False
+        self._last_embedding = None
         self._metaphor_cache: dict[str, np.ndarray] = {}
         self._emotion_cache: dict[str, np.ndarray] = {}
         self._action_cache: dict[str, np.ndarray] = {}
@@ -260,6 +261,10 @@ class SemanticSceneBrain:
             return None
 
         try:
+            # Consecutive action, mood, layout and metaphor lookups share a sentence.
+            last = self._last_embedding
+            if last is not None and last[0] == clean_text:
+                return last[1].copy()
             enc = self._tokenizer.encode(clean_text)
             input_ids = np.array([enc.ids], dtype=np.int64)
             attention_mask = np.array([enc.attention_mask], dtype=np.int64)
@@ -284,6 +289,7 @@ class SemanticSceneBrain:
             norm = np.linalg.norm(mean_pooled, axis=1, keepdims=True)
             norm = np.clip(norm, a_min=1e-9, a_max=None)
             embedding = (mean_pooled / norm)[0]
+            self._last_embedding = (clean_text, embedding.copy())
             return embedding
 
         except Exception as exc:

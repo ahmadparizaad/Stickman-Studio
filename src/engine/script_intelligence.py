@@ -20,6 +20,8 @@ import logging
 import re
 from typing import Any, Optional
 
+from engine.story_context import annotate, stage_context
+
 logger = logging.getLogger(__name__)
 
 
@@ -183,9 +185,17 @@ class ScriptIntelligenceEngine:
         # If no explicit speaker tags were found, treat as solo narrator script and segment by sentence
         if not has_explicit_speakers:
             raw_turns = []
-            full_clean, hints, emo = cls._clean_narration_line(raw_script)
-            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", full_clean) if len(s.strip().split()) >= 2]
-            for s in sentences:
+            pending_hint = ""
+            for sentence in re.split(r"(?<=[.!?।])\s+|\n+", raw_script):
+                if (sentence.lstrip().startswith("#") or meta_line_pattern.match(sentence)
+                        or end_card_pattern.match(sentence) or re.match(r"^\s*(?:scene|act)\s*\d+\s*[:–-]", sentence, re.I)):
+                    continue
+                s, hints, emo = cls._clean_narration_line(sentence)
+                if not s:
+                    pending_hint = hints or pending_hint
+                    continue
+                hints = hints or pending_hint
+                pending_hint = ""
                 raw_turns.append({
                     "speaker": 1,
                     "speaker_name": n1,
@@ -217,7 +227,7 @@ class ScriptIntelligenceEngine:
                     "visual_hint": hint if s_idx == 0 else "",
                 })
 
-        return beats
+        return annotate(beats, has_explicit_speakers, (n1, n2))
 
     @classmethod
     def _clean_narration_line(cls, text: str) -> tuple[str, str, str]:
@@ -397,17 +407,18 @@ class ScriptIntelligenceEngine:
         if not has_dating_context:
             from engine.procedural_scene_engine import ProceduralSceneEngine
             engine = ProceduralSceneEngine(style_id=style_id)
-            engine.history = list(history)
+            engine.history = history
             eff_total = max(total_beats, len(history) + 1)
             proc_sc = engine.generate_scene_for_narration(
-                narration=narration,
+                narration=user_hint or narration,
                 scene_idx=len(history),
                 total_scenes=eff_total,
                 target_duration=round(max(duration, 1.2), 3),
                 topic=topic,
             )
-            proc_sc["id"] = len(history) + 1
-            proc_sc["scene_id"] = len(history) + 1
+            proc_sc["narration"] = narration
+            proc_sc["id"] = len(history)
+            proc_sc["scene_id"] = len(history)
             proc_sc["speaker"] = speaker
             proc_sc["speaker_name"] = speaker_name
 
@@ -419,7 +430,7 @@ class ScriptIntelligenceEngine:
                 c0["has_eyelashes"] = True
                 c0["cheek_blush"] = True
 
-            return proc_sc
+            return stage_context(proc_sc, beat.get("context"))
 
         # A. TEXTING ALL NIGHT / SMILING AT SMARTPHONE / WARM MESSAGES
         if has_dating_context and any(k in text_lower for k in ("texting you all night", "texting all night", "asking about your day", "making you feel special", "maybe they actually like me")):
@@ -657,16 +668,17 @@ class ScriptIntelligenceEngine:
         else:
             from engine.procedural_scene_engine import ProceduralSceneEngine
             engine = ProceduralSceneEngine(style_id=style_id)
-            engine.history = list(history)
+            engine.history = history
             proc_sc = engine.generate_scene_for_narration(
-                narration=narration,
+                narration=user_hint or narration,
                 scene_idx=len(history),
                 total_scenes=max(total_beats, len(history) + 1),
                 target_duration=round(max(duration, 1.2), 3),
                 topic=topic,
             )
-            proc_sc["id"] = len(history) + 1
-            proc_sc["scene_id"] = len(history) + 1
+            proc_sc["narration"] = narration
+            proc_sc["id"] = len(history)
+            proc_sc["scene_id"] = len(history)
             proc_sc["speaker"] = speaker
             proc_sc["speaker_name"] = speaker_name
 
@@ -678,7 +690,7 @@ class ScriptIntelligenceEngine:
                 c0["has_eyelashes"] = True
                 c0["cheek_blush"] = True
 
-            return proc_sc
+            return stage_context(proc_sc, beat.get("context"))
 
         # Build clean scene dictionary for dating drama
         scene_dict: dict[str, Any] = {
@@ -700,4 +712,4 @@ class ScriptIntelligenceEngine:
             "_metaphor": "DATING_DRAMA",
         }
 
-        return scene_dict
+        return stage_context(scene_dict, beat.get("context"))

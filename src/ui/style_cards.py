@@ -358,11 +358,12 @@ class StyleCard(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName(f"{self.pack.name} style")
-        self.setMinimumWidth(190)
+        self.setMinimumWidth(135)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         if hero:
-            self.setFixedHeight(196)
+            self.setMinimumHeight(208)
         else:
-            self.setFixedHeight(294 if self.pack.variations else 264)
+            self.setFixedHeight(284 if self.pack.variations else 254)
         self.setFrameShape(QFrame.StyledPanel)
 
         if hero:
@@ -395,6 +396,7 @@ class StyleCard(QFrame):
         top_row.addWidget(badge)
         title = QLabel("Auto — AI Script Director")
         title.setFont(QFont("Segoe UI", 12, QFont.Bold))
+        title.setWordWrap(True)
         title.setStyleSheet("color: #F8FAFC; background: transparent;")
         top_row.addWidget(title, stretch=1)
         col.addLayout(top_row)
@@ -408,6 +410,8 @@ class StyleCard(QFrame):
 
         self._var_combo: Optional[QComboBox] = QComboBox()
         self._var_combo.setObjectName("cardVarCombo")
+        self._var_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._var_combo.setMinimumContentsLength(6)
         for vid, vlabel, _ in self.pack.variations:
             self._var_combo.addItem(vlabel, vid)
         self._var_combo.currentIndexChanged.connect(self._on_variant_combo_changed)
@@ -433,6 +437,7 @@ class StyleCard(QFrame):
 
         name_lbl = QLabel(self.pack.name.replace(f"{self.pack.code} ", "", 1))
         name_lbl.setFont(QFont("Segoe UI", 9, QFont.Bold))
+        name_lbl.setWordWrap(True)
         name_lbl.setStyleSheet("color: #F1F5F9; background: transparent;")
         top_row.addWidget(name_lbl, stretch=1)
         layout.addLayout(top_row)
@@ -455,6 +460,8 @@ class StyleCard(QFrame):
         if self.pack.variations:
             self._var_combo = QComboBox()
             self._var_combo.setObjectName("cardVarCombo")
+            self._var_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            self._var_combo.setMinimumContentsLength(6)
             for vid, vlabel, _ in self.pack.variations:
                 self._var_combo.addItem(vlabel, vid)
             self._var_combo.currentIndexChanged.connect(self._on_variant_combo_changed)
@@ -547,6 +554,9 @@ class StyleSelector(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._cards: dict[str, StyleCard] = {}
+        self._creator_cards: list[StyleCard] = []
+        self._artistic_cards: list[StyleCard] = []
+        self._grid_cols: int = 0
         self._selected_id: str = AUTO_STYLE_IDS[0]
         self._worker: Optional[_PreviewRenderWorker] = None
         self.setStyleSheet(_GALLERY_QSS)
@@ -575,8 +585,9 @@ class StyleSelector(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll = scroll
 
         container = QWidget()
         container.setStyleSheet("background: transparent;")
@@ -588,6 +599,7 @@ class StyleSelector(QWidget):
 
         # ---- HERO: AI AUTO DIRECTOR (Recommended Best Option) ----
         auto_lbl = QLabel("✨  AI AUTO DIRECTOR  (Mixes All Styles + Custom Studio Presets)")
+        auto_lbl.setWordWrap(True)
         auto_lbl.setStyleSheet("color: #22D3EE; font-size: 12px; font-weight: bold; padding-left: 2px; background: transparent;")
         root_v.addWidget(auto_lbl)
 
@@ -608,16 +620,16 @@ class StyleSelector(QWidget):
 
         dir_grid = QGridLayout()
         dir_grid.setSpacing(10)
-        for idx, sid in enumerate(CREATOR_STYLE_IDS):
+        self._dir_grid = dir_grid
+        for sid in CREATOR_STYLE_IDS:
             card = StyleCard(sid)
             card.clicked.connect(self._on_card_clicked)
             card.variant_selected.connect(self._on_variant_changed)
             self._cards[sid] = card
+            self._creator_cards.append(card)
             job = card._load_cached_or_placeholder()
             if job:
                 pending_jobs.append(job)
-            row, col = divmod(idx, 3)
-            dir_grid.addWidget(card, row, col)
         root_v.addLayout(dir_grid)
 
         # ---- ARTISTIC & STORYTELLING STYLES (S7-S13) ----
@@ -627,17 +639,18 @@ class StyleSelector(QWidget):
 
         auto_grid = QGridLayout()
         auto_grid.setSpacing(10)
-        for idx, sid in enumerate(ARTISTIC_STYLE_IDS):
+        self._auto_grid = auto_grid
+        for sid in ARTISTIC_STYLE_IDS:
             card = StyleCard(sid)
             card.clicked.connect(self._on_card_clicked)
             card.variant_selected.connect(self._on_variant_changed)
             self._cards[sid] = card
+            self._artistic_cards.append(card)
             job = card._load_cached_or_placeholder()
             if job:
                 pending_jobs.append(job)
-            row, col = divmod(idx, 3)
-            auto_grid.addWidget(card, row, col)
         root_v.addLayout(auto_grid)
+        self._reflow_grids(cols=2)
 
         footer_lbl = QLabel("✨ Stickman Studio • Designed & Engineered by Atharv Hatwar")
         footer_lbl.setAlignment(Qt.AlignCenter)
@@ -653,6 +666,24 @@ class StyleSelector(QWidget):
             self._worker = _PreviewRenderWorker(pending_jobs, self)
             self._worker.preview_ready.connect(self._on_async_preview_ready)
             self._worker.start()
+
+    def _reflow_grids(self, cols: Optional[int] = None) -> None:
+        if cols is None:
+            vw = self._scroll.viewport().width() if hasattr(self, "_scroll") else self.width()
+            cols = 3 if vw >= 620 else (2 if vw >= 450 else 1)
+        if cols == self._grid_cols:
+            return
+        self._grid_cols = cols
+        for grid, cards in ((self._dir_grid, self._creator_cards), (self._auto_grid, self._artistic_cards)):
+            while grid.count():
+                grid.takeAt(0)
+            for idx, card in enumerate(cards):
+                row, col = divmod(idx, cols)
+                grid.addWidget(card, row, col)
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._reflow_grids()
 
     def _on_async_preview_ready(self, style_id: str, variant: str, image: QImage) -> None:
         card = self._cards.get(style_id)

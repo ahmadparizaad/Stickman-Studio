@@ -9,6 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -46,6 +47,8 @@ class TestUIAndFeatures(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.app is not None:
+            # processEvents alone does not flush deferred multimedia widget deletion.
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             cls.app.processEvents()
 
     def test_progress_dialog_failure_not_100_and_settings_flags(self) -> None:
@@ -56,6 +59,7 @@ class TestUIAndFeatures(unittest.TestCase):
         dlg.mark_complete(True, "out.mp4")
         self.assertEqual(dlg._progress_bar.value(), 100)
         dlg.close()
+        dlg.deleteLater()
 
         sd = SettingsDialog()
         sd.load_settings({"enable_editor_badge": True, "auto_export_srt": False, "llm_temperature": 0.5})
@@ -65,6 +69,7 @@ class TestUIAndFeatures(unittest.TestCase):
         self.assertAlmostEqual(got["llm_temperature"], 0.5, places=2)
         sd._stop_worker_threads()
         sd.close()
+        sd.deleteLater()
 
     def test_brand_kit_and_storyboard_and_batch_runner(self) -> None:
         bk = BrandKitDialog({"brand_handle": "@Creator", "brand_watermark_enabled": True})
@@ -72,12 +77,14 @@ class TestUIAndFeatures(unittest.TestCase):
         self.assertEqual(res["brand_handle"], "@Creator")
         self.assertTrue(res["brand_watermark_enabled"])
         bk.close()
+        bk.deleteLater()
 
         sb = StoryboardDialog([{"narration": "Line 1", "emotion": "CALM", "background": "CITY", "camera": "WIDE", "action": "STAND", "duration": 2.5}])
         sb._emo_combo.setCurrentText("HAPPY")
         edited = sb.get_edited_scenes()
         self.assertEqual(edited[0]["emotion"], "HAPPY")
         sb.close()
+        sb.deleteLater()
 
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "batch_out.mp4"
@@ -94,6 +101,7 @@ class TestUIAndFeatures(unittest.TestCase):
             self.assertEqual(results[0]["status"], "done")
             self.assertTrue(out_file.exists())
             panel.close()
+            panel.deleteLater()
 
     def test_main_window_tabs_mnemonics_mode_sync_and_preview_hud(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,6 +128,8 @@ class TestUIAndFeatures(unittest.TestCase):
             pp.close()
             pp.deleteLater()
             win.cleanup_workers()
+            self.assertFalse(win._startup_status.isActive())
+            self.assertFalse(win._startup_update.isActive())
             win.close()
             win.deleteLater()
             self.app.processEvents()
