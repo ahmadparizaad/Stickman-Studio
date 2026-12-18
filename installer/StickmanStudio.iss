@@ -150,18 +150,12 @@ end;
 
 function HasExistingGGUF(): Boolean;
 var
-  Dir1, Dir2: String;
+  Dir1: String;
   FindRec: TFindRec;
 begin
   Result := False;
   Dir1 := ExpandConstant('{localappdata}\{#MyAppInternalData}\models\llm');
-  Dir2 := ExpandConstant('{app}\models\llm');
   if FindFirst(Dir1 + '\*.gguf', FindRec) then
-  begin
-    Result := True;
-    FindClose(FindRec);
-  end
-  else if FindFirst(Dir2 + '\*.gguf', FindRec) then
   begin
     Result := True;
     FindClose(FindRec);
