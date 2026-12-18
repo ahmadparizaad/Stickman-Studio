@@ -7,6 +7,7 @@ FFmpeg MP4 export with LLM unloading, `-xerror` decode check, and error resilien
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -117,7 +118,7 @@ class TestV3EndToEndAcceptance(unittest.TestCase):
 
             # Step 15: Export final MP4 via VideoPipeline (verifying LLM unload + zero-error FFmpeg decode)
             ff = _resolve_ffmpeg_bin()
-            if ff is None:
+            if not (ff and (Path(ff).is_file() or shutil.which(ff))):
                 self.skipTest("FFmpeg binary unavailable in environment.")
             llm = LLMManager(models_dir=str(troot / "llm"))
             llm.unload = mock.MagicMock()

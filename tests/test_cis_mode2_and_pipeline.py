@@ -79,7 +79,7 @@ class TestCISMode2AndPipelines(unittest.TestCase):
 
     def test_cis_manifest_renderer_e2e_outputs_valid_mp4(self) -> None:
         ff = _resolve_ffmpeg_bin()
-        if not (Path(ff).exists() or shutil.which(ff)):
+        if not (ff and (Path(ff).is_file() or shutil.which(ff))):
             self.skipTest("FFmpeg not available")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -121,7 +121,7 @@ class TestCISMode2AndPipelines(unittest.TestCase):
 
     def test_cis_pipeline_generate_video_e2e(self) -> None:
         ff = _resolve_ffmpeg_bin()
-        if not (Path(ff).exists() or shutil.which(ff)):
+        if not (ff and (Path(ff).is_file() or shutil.which(ff))):
             self.skipTest("FFmpeg not available")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,7 +150,7 @@ class TestCISMode2AndPipelines(unittest.TestCase):
 
     def test_video_pipeline_e2e_preview_with_srt(self) -> None:
         ff = _resolve_ffmpeg_bin()
-        if not (Path(ff).exists() or shutil.which(ff)):
+        if not (ff and (Path(ff).is_file() or shutil.which(ff))):
             self.skipTest("FFmpeg not available")
 
         with tempfile.TemporaryDirectory() as tmp:

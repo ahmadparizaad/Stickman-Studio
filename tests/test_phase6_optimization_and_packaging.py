@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from animation.assets import AssetLibrary
 from animation.scene_composer import SceneComposer
+from engine.cis_pipeline import _resolve_ffmpeg_bin
 from engine.cis_storyboard_planner import CISStoryboardPlanner
 from engine.scene_contract import validate_scene
 from engine.scene_planner import ScenePlanner
@@ -53,8 +55,11 @@ class TestPhase6OptimizationAndPackaging(unittest.TestCase):
             SceneComposer.clear_caches()
 
     def test_cpu_fallback_encoder_and_cancel_safety(self) -> None:
-        enc = VideoEncoder(use_hardware=False)
+        ff = _resolve_ffmpeg_bin()
+        enc = VideoEncoder(ffmpeg_path=ff, use_hardware=False)
         self.assertFalse(enc.check_nvenc_support())
+        if not (ff and (Path(ff).is_file() or shutil.which(ff))):
+            self.skipTest("FFmpeg not available")
 
         with tempfile.TemporaryDirectory() as tmp:
             out_mp4 = Path(tmp) / "cpu_fallback.mp4"
